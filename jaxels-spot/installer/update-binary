@@ -1,0 +1,193 @@
+#!/sbin/sh
+# jaxels for the Echo Spot (rook) - TWRP installer.
+# Flash right after LineageOS 18.1, before its first boot. It adds to LineageOS, it does not replace it:
+#   - the jaxels launcher as a privileged system app (home screen, brain, buttons, self-updates from GitHub)
+#   - its permission whitelist, default grants and power-save exemption
+#   - the jaxels boot animation
+#   - the mute button remap: tap = mic mute, hold 3 s = jaxels' power menu (Android's power key behaviour is removed)
+# Everything it replaces is backed up to /system/etc/jaxels-backup; the jaxels uninstall zip puts it all back.
+# The uninstall zip is this same script with MODE=uninstall.
+
+MODE=install
+OUTFD="/proc/self/fd/$2"
+ZIPFILE="$3"
+PKG=com.jaxels.spot
+# JAXELS_TEST_ROOT runs the installer against a fake system tree (tools/test_installer.sh); never set on a device.
+R="${JAXELS_TEST_ROOT:-}"
+TMP="$R/tmp/jaxels"
+MOUNTED=""
+
+ui_print() { printf 'ui_print %s\nui_print\n' "$1" >> "$OUTFD"; }
+cleanup() {
+  rm -rf "$TMP"
+  for m in $MOUNTED; do umount "$m" 2>/dev/null; done
+}
+abort() { ui_print "! $1"; cleanup; exit 1; }
+
+mount_rw() {
+  [ -d "$1" ] || return 1
+  if ! grep -q " $1 " /proc/mounts; then
+    mount "$1" 2>/dev/null || mount -o rw "$1" 2>/dev/null || return 1
+    MOUNTED="$MOUNTED $1"
+  fi
+  mount -o rw,remount "$1" 2>/dev/null || mount -o remount,rw "$1" 2>/dev/null
+  grep " $1 " /proc/mounts | grep -q ' rw[ ,]'
+}
+if [ -n "$R" ]; then mount_rw() { [ -d "$1" ]; }; chown() { :; }; chcon() { :; }; fi
+
+ui_print " "
+ui_print "jaxels for the Echo Spot ($MODE)"
+ui_print " "
+
+# --- find the system partition (system-as-root or not) ---
+SYS=""
+for root in "$R/system_root" "$R/system" "$R/mnt/system"; do
+  mount_rw "$root" || continue
+  if [ -f "$root/system/build.prop" ]; then SYS="$root/system"; break; fi
+  if [ -f "$root/build.prop" ]; then SYS="$root"; break; fi
+done
+[ -n "$SYS" ] || abort "Could not mount system read-write. In TWRP, open Mount, tick System, and flash again."
+grep -q '^ro.build.version.sdk=30$' "$SYS/build.prop" || abort "This needs LineageOS 18.1 (Android 11). Flash LineageOS first."
+grep -qi 'rook' "$SYS/build.prop" || ui_print "  (warning: this system does not look like an Echo Spot build)"
+
+VENDOR=""
+if mount_rw "$R/vendor" && [ -d "$R/vendor/etc" ]; then VENDOR="$R/vendor"
+elif [ -d "$SYS/vendor/etc" ] && [ ! -L "$SYS/vendor" ]; then VENDOR="$SYS/vendor"; fi
+
+PRODUCT=""
+if [ -d "$SYS/product" ] && [ ! -L "$SYS/product" ]; then PRODUCT="$SYS/product"
+elif mount_rw "$R/product" && [ -d "$R/product/etc" ]; then PRODUCT="$R/product"; fi
+
+BACKUP="$SYS/etc/jaxels-backup"
+
+# Paths are stored as SYS:, VENDOR: or PRODUCT: plus a relative path, so uninstall works whatever TWRP mounts where.
+resolve() {
+  case "$1" in
+    SYS:*) echo "$SYS/${1#SYS:}" ;;
+    VENDOR:*) [ -n "$VENDOR" ] && echo "$VENDOR/${1#VENDOR:}" ;;
+    PRODUCT:*) [ -n "$PRODUCT" ] && echo "$PRODUCT/${1#PRODUCT:}" ;;
+  esac
+}
+
+# Backs up a file this installer is about to change (once: a reflash never overwrites the true original).
+save() {
+  key="$1"; path=$(resolve "$key")
+  grep -qxF "$key" "$BACKUP/restore.list" 2>/dev/null && return 0
+  grep -qxF "$key" "$BACKUP/remove.list" 2>/dev/null && return 0
+  if [ -e "$path" ]; then
+    name=$(echo "$key" | sed 's|[:/]|_|g')
+    cp -p "$path" "$BACKUP/$name" && echo "$key" >> "$BACKUP/restore.list"
+  else
+    echo "$key" >> "$BACKUP/remove.list"
+  fi
+}
+
+# Writes a file's new contents in place, keeping an existing file's SELinux label.
+put() {
+  src="$1"; key="$2"; mode="$3"; label="$4"; path=$(resolve "$key")
+  save "$key"
+  mkdir -p "$(dirname "$path")"
+  if [ -f "$path" ]; then cat "$src" > "$path"; else cp "$src" "$path"; chcon "$label" "$path" 2>/dev/null; fi
+  chmod "$mode" "$path"; chown 0:0 "$path"
+}
+
+if [ "$MODE" = uninstall ]; then
+  [ -d "$BACKUP" ] || abort "jaxels is not installed on this system."
+  ui_print "- Removing jaxels"
+  if [ -f "$BACKUP/remove.list" ]; then
+    while read -r key; do path=$(resolve "$key"); [ -n "$path" ] && rm -rf "$path"; done < "$BACKUP/remove.list"
+  fi
+  ui_print "- Restoring the original files"
+  if [ -f "$BACKUP/restore.list" ]; then
+    while read -r key; do
+      path=$(resolve "$key"); name=$(echo "$key" | sed 's|[:/]|_|g')
+      [ -n "$path" ] && [ -f "$BACKUP/$name" ] && cat "$BACKUP/$name" > "$path"
+    done < "$BACKUP/restore.list"
+  fi
+  rm -rf "$BACKUP" "$SYS/addon.d/50-jaxels.sh"
+  # An update jaxels installed for itself lives in /data; remove it too when /data is readable here.
+  if mount_rw "$R/data" 2>/dev/null && [ -d "$R/data/app" ]; then
+    for d in "$R"/data/app/*/"$PKG"-* "$R"/data/app/"$PKG"-*; do [ -d "$d" ] && rm -rf "$d"; done
+  fi
+  ui_print "- Done. LineageOS will use its own launcher, boot animation and power button again."
+  cleanup
+  exit 0
+fi
+
+mkdir -p "$BACKUP"
+rm -rf "$TMP"; mkdir -p "$TMP"
+ui_print "- Unpacking"
+unzip -o "$ZIPFILE" 'files/*' 'files/lib/*' -d "$TMP" >/dev/null || abort "Could not unpack the zip."
+F="$TMP/files"
+
+# --- the launcher, as a privileged system app ---
+ui_print "- Installing the jaxels launcher"
+save "SYS:priv-app/JaxelsSpot"
+rm -rf "$SYS/priv-app/JaxelsSpot"
+mkdir -p "$SYS/priv-app/JaxelsSpot/lib/arm"
+cp "$F/JaxelsSpot.apk" "$SYS/priv-app/JaxelsSpot/JaxelsSpot.apk"
+cp "$F"/lib/*.so "$SYS/priv-app/JaxelsSpot/lib/arm/"
+chown -R 0:0 "$SYS/priv-app/JaxelsSpot"
+find "$SYS/priv-app/JaxelsSpot" -type d -exec chmod 0755 {} \;
+find "$SYS/priv-app/JaxelsSpot" -type f -exec chmod 0644 {} \;
+chmod 0755 "$SYS/priv-app/JaxelsSpot/lib/arm/libjxnode.so"
+chcon -R u:object_r:system_file:s0 "$SYS/priv-app/JaxelsSpot" 2>/dev/null
+
+ui_print "- Granting its permissions"
+put "$F/privapp-permissions-$PKG.xml" "SYS:etc/permissions/privapp-permissions-$PKG.xml" 0644 u:object_r:system_file:s0
+put "$F/default-permissions-$PKG.xml" "SYS:etc/default-permissions/default-permissions-$PKG.xml" 0644 u:object_r:system_file:s0
+put "$F/sysconfig-$PKG.xml" "SYS:etc/sysconfig/jaxels-spot.xml" 0644 u:object_r:system_file:s0
+mkdir -p "$SYS/etc/default-permissions"; chmod 0755 "$SYS/etc/default-permissions"
+
+# --- boot animation: replace whichever one Android would play (product first, then system) ---
+ui_print "- Installing the boot animation"
+placed=""
+for key in PRODUCT:media/bootanimation.zip SYS:media/bootanimation.zip; do
+  path=$(resolve "$key")
+  [ -n "$path" ] && [ -f "$path" ] && { put "$F/bootanimation.zip" "$key" 0644 u:object_r:system_file:s0; placed="$placed $key"; }
+done
+[ -n "$placed" ] || put "$F/bootanimation.zip" "SYS:media/bootanimation.zip" 0644 u:object_r:system_file:s0
+
+# --- buttons: the Spot's mute button reports KEY_POWER (116) on the mtk-kpd keypad; jaxels needs it as F12 ---
+ui_print "- Remapping the mute button"
+kl=""
+for key in VENDOR:usr/keylayout/mtk-kpd.kl SYS:usr/keylayout/mtk-kpd.kl; do
+  path=$(resolve "$key"); [ -n "$path" ] && [ -f "$path" ] && { kl="$key"; break; }
+done
+if [ -n "$kl" ]; then
+  path=$(resolve "$kl")
+  if grep -qE '^[[:space:]]*key[[:space:]]+116[[:space:]]' "$path"; then
+    sed -E 's/^[[:space:]]*key[[:space:]]+116[[:space:]].*/key 116   F12               WAKE/' "$path" > "$TMP/mtk-kpd.kl"
+  else
+    cat "$path" > "$TMP/mtk-kpd.kl"; echo 'key 116   F12               WAKE' >> "$TMP/mtk-kpd.kl"
+  fi
+  put "$TMP/mtk-kpd.kl" "$kl" 0644 u:object_r:system_file:s0
+else
+  put "$F/mtk-kpd.kl" "SYS:usr/keylayout/mtk-kpd.kl" 0644 u:object_r:system_file:s0
+fi
+
+# --- survive LineageOS updates (addon.d): keep the files above that live in /system ---
+ui_print "- Adding the update survival script"
+{
+  sed -n '1,/^list_files() {$/p' "$F/50-jaxels.sh"
+  echo 'cat <<EOF'
+  (cd "$SYS" && find priv-app/JaxelsSpot -type f)
+  for key in $(cat "$BACKUP/restore.list" "$BACKUP/remove.list" 2>/dev/null); do
+    case "$key" in
+      SYS:priv-app/*) ;;
+      SYS:*) echo "${key#SYS:}" ;;
+      PRODUCT:*) [ "$PRODUCT" = "$SYS/product" ] && echo "product/${key#PRODUCT:}" ;;
+    esac
+  done
+  echo 'EOF'
+  sed -n '/^}$/,$p' "$F/50-jaxels.sh"
+} > "$TMP/50-jaxels.sh"
+mkdir -p "$SYS/addon.d"
+put "$TMP/50-jaxels.sh" "SYS:addon.d/50-jaxels.sh" 0755 u:object_r:system_file:s0
+
+ui_print " "
+ui_print "- Done. Reboot: the Spot starts straight into jaxels."
+ui_print "  First boot takes a few minutes. Then pair your phone from"
+ui_print "  jaxels' quick settings (swipe down, Settings, scan the QR)."
+cleanup
+exit 0

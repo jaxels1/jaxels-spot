@@ -1,0 +1,23 @@
+# Published: the Echo Spot launcher, the brain it runs (the PC simulator) and the shell preview its boot animation is
+# rendered from. Everything else in this folder stays local.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/jaxels-spot/
+!/pc-simulator/
+!/jaxels-os-motion-preview.html
+
+# build output (releases carry the APK and zips)
+/jaxels-spot/build/
+/jaxels-spot/dist/
+# never publish keys or local data
+*.p12
+*.jks
+*.keystore
+*-password.txt
+.env
+*.env
+node_modules/
+__pycache__/
+*.pyc

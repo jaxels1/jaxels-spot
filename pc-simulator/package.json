@@ -1,0 +1,8 @@
+{
+  "name": "jaxels-pc-simulator",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": { "start": "node server.mjs" }
+}

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" class="embedded">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111619">
+  <title>jaxels · OS motion preview</title>
+  <link rel="stylesheet" href="/shell.css">
+</head>
+<body>
+  <header class="mast">
+    <div class="wrap mast-inner">
+      <div class="brand"><img src="/assets/app_icon_48.png" width="38" height="38" alt=""><span>jaxels</span></div>
+      <span class="mast-title">OS motion preview</span>
+    </div>
+  </header>
+
+  <main class="wrap layout">
+    <section class="screen" aria-label="Circular shell preview">
+      <div class="bezel">
+        <canvas id="dial" width="480" height="480" tabindex="0" role="img" aria-label="Interactive circular shell. Drag down to open Quick Menu. Tap to pet the eyes."></canvas>
+        <div class="menu" id="quick" role="group" aria-label="Quick Menu" hidden>
+          <button type="button" data-quick="wifi" data-x="145" data-y="170"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-wifi"/></svg><span>Wi-Fi</span></button>
+          <button type="button" data-quick="mute" data-x="240" data-y="155" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-mute"/></svg><span>Mute</span></button>
+          <button type="button" data-quick="timer" data-x="335" data-y="170"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-timer"/></svg><span>Timer</span></button>
+          <button type="button" data-quick="volume" data-x="145" data-y="251"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-volume"/></svg><span>Volume</span></button>
+          <button type="button" data-quick="night" data-x="240" data-y="258"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-moon"/></svg><span>Night</span></button>
+          <button type="button" data-quick="qr" data-x="335" data-y="251"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-qr"/></svg><span>Settings</span></button>
+          <button type="button" data-quick="close" data-x="240" data-y="328" class="dismiss" aria-label="Close Quick Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i-up"/></svg></button>
+        </div>
+      </div>
+      <div class="readback"><p id="mode" role="status"><span></span><strong>Idle</strong></p><span>480 × 480</span></div>
+      <p class="gesture">Tap or drag the eyes. Pull down anywhere on the face for Quick Menu.</p>
+    </section>
+
+    <section class="controls" aria-labelledby="controls-title">
+      <h1 id="controls-title">Try the shell motion</h1>
+      <p class="intro">Switch actions mid-motion to feel how the eyes carry their momentum into the next shape.</p>
+
+      <div class="group">
+        <h2>Face</h2>
+        <div class="actions">
+          <button type="button" data-action="thinking" aria-pressed="false">Thinking</button>
+          <button type="button" data-action="browse-demo" aria-pressed="false">Browse the Web</button>
+          <button type="button" data-action="pet" aria-pressed="false">Pet / Touch</button>
+        </div>
+      </div>
+
+      <div class="group">
+        <div class="emotion-heading"><h2>Emotions</h2><button type="button" id="cycle-emotions" aria-pressed="false">Cycle All 16 Emotions</button></div>
+        <div class="actions emotion-grid" id="emotion-grid" role="group" aria-label="Emotions"></div>
+      </div>
+
+      <div class="group">
+        <h2>System</h2>
+        <div class="actions">
+          <button type="button" data-action="timer" aria-pressed="false">Set Timer</button>
+          <label class="duration"><input id="seconds" type="number" min="1" max="180" value="8" aria-label="Timer duration in seconds"><span>sec</span></label>
+          <button type="button" data-action="volume" aria-pressed="false">Volume Up</button>
+          <button type="button" data-action="brightness" aria-pressed="false">Brightness</button>
+          <button type="button" data-action="menu" aria-pressed="false" aria-controls="quick">Swipe Quick Menu</button>
+          <button type="button" data-action="night" aria-pressed="false">Night Mode</button>
+          <button type="button" data-action="rain" aria-pressed="false">Rain</button>
+          <button type="button" data-action="sun" aria-pressed="false">Sun</button>
+          <button type="button" data-action="lamp" aria-pressed="false">Desk Lamp</button>
+          <button type="button" data-action="boot" aria-pressed="false">Boot Handoff</button>
+        </div>
+        <div class="live-notes">
+          <button type="button" id="boot-ready" hidden>Signal Android ready</button>
+          <button type="button" id="cancel-timer" hidden>Cancel timer</button>
+          <p id="handoff-note" role="status" hidden></p>
+        </div>
+      </div>
+
+      <details class="tooling">
+        <summary>Try an AI tool call</summary>
+        <p>Send the same JSON the simulator's model uses to set, sequence, gesture or compose the eyes.</p>
+        <div class="tool-presets"><button type="button" id="example-eyes">Composed animation example</button><button type="button" id="example-sequence">Sequence example</button><button type="button" id="example-gesture">Gesture example</button><button type="button" id="example-morph">System motion example</button></div>
+        <form id="tool-form">
+          <label for="tool-json">Tool call JSON</label>
+          <textarea id="tool-json" rows="10" maxlength="20000" spellcheck="false" autocapitalize="off"></textarea>
+          <button type="submit">Run tool call</button>
+          <button type="button" id="verify-return">Test composed animation and return</button>
+          <output id="tool-result" role="status"></output>
+        </form>
+      </details>
+    </section>
+  </main>
+
+  <svg class="symbol-bank" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9a14 14 0 0 1 18 0M6.5 13a9 9 0 0 1 11 0M10 17a3.5 3.5 0 0 1 4 0M12 20h.01"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v5M9 10v2a3 3 0 0 0 4.6 2.5M5.5 11v1a6.5 6.5 0 0 0 10.8 4.9M12 18.5V22M4 4l16 16"/></symbol>
+    <symbol id="i-timer" viewBox="0 0 24 24"><path d="M9 2h6m-3 0v4m0 7 3-3m3-3 2-2"/><circle cx="12" cy="14" r="8"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zM16 8c2 2 2 6 0 8m3-11c4 4 4 10 0 14"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 10 7.5 7.5 0 0 1-9-10Z"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h3v3h3v3h-6zm6 0v.01"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="m7 14 5-5 5 5"/></symbol>
+  </svg>
+  <script type="module" src="/shell-motion.mjs"></script>
+</body>
+</html>

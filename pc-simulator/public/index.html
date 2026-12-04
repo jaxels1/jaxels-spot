@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101519">
+  <title>jaxels · PC simulator</title>
+  <link rel="icon" href="/assets/app_icon_48.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="mast">
+    <div class="wrap mast-inner">
+      <div class="brand"><img src="/assets/app_icon_48.png" alt="" width="34" height="34"><h1>jaxels</h1><span>PC simulator</span></div>
+      <div id="connection" class="connect" role="status"><i></i><span>Connecting</span></div>
+    </div>
+  </header>
+
+  <a class="skip-link" href="#companion">Skip to companion controls</a>
+  <main class="wrap workspace">
+    <section class="station" aria-label="Echo Spot simulator">
+      <div class="device-controls" aria-label="Simulated hardware buttons">
+        <button id="lower-volume" type="button" aria-label="Decrease volume" title="Decrease volume">−</button>
+        <button id="upper-volume" type="button" aria-label="Increase volume" title="Increase volume">+</button>
+        <button id="mute" type="button" aria-label="Mute microphone" aria-pressed="false" title="Mute microphone"><img src="/assets/unmute.svg" width="19" height="19" alt=""></button>
+        <button id="push" type="button" class="push" aria-pressed="false">Push to talk</button>
+      </div>
+      <div class="bezel">
+        <iframe id="shell" src="/shell.html" title="jaxels circular display" aria-hidden="true" tabindex="-1"></iframe>
+        <canvas id="face" width="480" height="480" aria-label="Animated eyes. Drag downward for quick settings." role="img"></canvas>
+        <div id="radial" class="radial" role="group" aria-label="Quick settings" inert hidden>
+          <button type="button" data-quick="connections" class="at-top" aria-label="Connections" title="Connections"><img src="/assets/wifi.svg" alt=""></button>
+          <button type="button" data-quick="mute" class="at-ne" aria-label="Mute microphone" title="Mute microphone"><img src="/assets/mute.svg" alt=""></button>
+          <button type="button" data-quick="volume" class="at-right" aria-label="Volume" title="Volume"><img src="/assets/volume.svg" alt=""></button>
+          <button type="button" data-quick="night" class="at-se" aria-label="Toggle night mode" title="Toggle night mode"><img src="/assets/night_mode.svg" alt=""></button>
+          <button type="button" data-quick="settings" class="at-bottom" aria-label="Display and audio settings" title="Display and audio settings"><img src="/assets/qr_settings.svg" alt=""></button>
+          <button type="button" data-quick="reboot" class="at-sw" aria-label="Replay boot" title="Replay boot"><img src="/assets/reboot.svg" alt=""></button>
+          <button type="button" data-quick="camera" class="at-left" aria-label="Camera privacy" aria-pressed="false" title="Camera privacy"><img src="/assets/camera_privacy.svg" alt=""></button>
+          <button type="button" data-quick="close" class="at-center" aria-label="Close quick settings">×</button>
+        </div>
+        <div id="power" class="radial" role="group" aria-label="Power" inert hidden>
+          <button type="button" data-power="sleep" class="at-left" aria-label="Sleep the screen" title="Sleep the screen"><img src="/assets/night_mode.svg" alt=""></button>
+          <button type="button" data-power="restart" class="at-bottom" aria-label="Restart" title="Restart"><img src="/assets/reboot.svg" alt=""></button>
+          <button type="button" data-power="off" class="at-right" aria-label="Power off" title="Power off"><img src="/assets/power.svg" alt=""></button>
+          <button type="button" data-power="close" class="at-center" aria-label="Close power menu">×</button>
+        </div>
+      </div>
+      <div class="device-info">
+        <p id="face-state" role="status">Ready</p>
+        <button id="quick-menu" class="text-button" type="button" aria-expanded="false" aria-controls="radial">Quick settings</button>
+      </div>
+      <details class="device-adjust" id="device-adjust">
+        <summary>Display and audio</summary>
+      <div class="environment">
+        <label for="ambient">Ambient light</label><input id="ambient" type="range" min="0" max="100" value="72"><output id="ambient-value" for="ambient">72%</output>
+      </div>
+      <div class="environment">
+        <label for="volume">Speaker volume</label><input id="volume" type="range" min="0" max="100" value="75"><output id="volume-value" for="volume">75%</output>
+      </div>
+      </details>
+    </section>
+
+    <section id="companion" class="companion" tabindex="-1" aria-label="Companion configurator">
+      <div class="tabbar" role="tablist" aria-label="Companion sections">
+        <button id="talk-tab" type="button" role="tab" aria-selected="true" aria-controls="talk-panel" data-tab="talk">Talk</button>
+        <button id="connections-tab" type="button" role="tab" aria-selected="false" aria-controls="connections-panel" data-tab="connections" tabindex="-1">Connections</button>
+        <button id="voice-tab" type="button" role="tab" aria-selected="false" aria-controls="voice-panel" data-tab="voice" tabindex="-1">Voice</button>
+        <button id="studio-tab" type="button" role="tab" aria-selected="false" aria-controls="studio-panel" data-tab="studio" tabindex="-1">Eye Studio</button>
+        <button id="activity-tab" type="button" role="tab" aria-selected="false" aria-controls="activity-panel" data-tab="activity" tabindex="-1">Activity</button>
+      </div>
+
+      <section id="talk-panel" class="panel talk" role="tabpanel" aria-labelledby="talk-tab">
+        <div class="section-title"><div><h2>Talk to jaxels</h2><p id="active-provider">Local demo · No key needed</p></div><button id="interrupt" type="button" class="secondary" disabled>Stop</button></div>
+        <div class="transcript">
+          <div id="conversation" class="conversation" role="region" tabindex="0" aria-label="Conversation" aria-live="off">
+            <div id="welcome" class="welcome">
+              <p>Try a message or a device action.</p>
+              <div class="suggestions"><button type="button" id="suggestion" class="suggestion">Show happy eyes</button><button type="button" id="suggest-timer" class="suggestion">Set a 10-second timer</button></div>
+            </div>
+          </div>
+          <button type="button" id="jump-latest" class="secondary jump-latest" hidden>Jump to latest ↓</button>
+        </div>
+        <form id="message-form" class="message-form">
+          <label class="sr-only" for="message">Message</label><textarea id="message" name="message" autocomplete="off" maxlength="4000" rows="1" placeholder="Send a message…" required></textarea>
+          <button class="primary" type="submit">Send</button>
+        </form>
+        <p class="subtle talk-note">Enter to send · Shift+Enter for a new line</p>
+      </section>
+
+      <section id="connections-panel" class="panel" role="tabpanel" aria-labelledby="connections-tab" hidden>
+        <div class="section-title"><div><h2>Connections</h2><p>Choose a model and test its connection.</p></div></div>
+        <form id="connections-form" class="form-grid">
+          <label>AI provider<select id="provider"><option value="demo">Local demo</option><option value="ollama">Ollama</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option><option value="custom">OpenAI-compatible endpoint</option></select></label>
+          <label>Voice pipeline<select id="mode"><option value="modular">Modular speech and text</option><option value="realtime">Native realtime audio</option></select></label>
+          <label id="provider-url-row" class="span-2">Base URL<input id="provider-url" type="url" placeholder="http://127.0.0.1:11434"></label>
+          <label id="provider-key-row" class="span-2">API key<input id="provider-key" type="password" autocomplete="new-password" placeholder="Enter key"><small id="key-note"></small></label>
+          <label id="model-row">Text model<input id="model" list="model-list" placeholder="Select or enter model ID"><datalist id="model-list"></datalist></label>
+          <label id="model-choice-row">Available models<select id="model-options"><option value="">Test and load models</option></select></label>
+          <label id="api-row">OpenAI text API<select id="openai-api"><option value="responses">Responses</option><option value="chat">Chat Completions</option></select></label>
+          <label id="realtime-row">Realtime model<input id="realtime-model" list="model-list" placeholder="Realtime or Live model ID"></label>
+          <label id="voice-live-row">Realtime voice<input id="realtime-voice" placeholder="marin or Kore"></label>
+          <div class="actions span-2"><button class="primary" type="submit">Save connection</button><button id="test-connection" type="button" class="secondary">Test and load models</button><button id="clear-key" type="button" class="text-button" hidden>Remove stored key</button></div>
+          <p id="connection-result" class="span-2 field-note" role="status"></p>
+        </form>
+      </section>
+
+      <section id="voice-panel" class="panel" role="tabpanel" aria-labelledby="voice-tab" hidden>
+        <div class="section-title"><div><h2>Voice</h2><p>Choose the mic, speaker, and how jaxels listens.</p></div></div>
+        <form id="voice-form" class="form-grid">
+          <label>Microphone<select id="microphone"><option value="">System default</option></select></label>
+          <label>Speaker<select id="speaker"><option value="">System default</option></select></label>
+          <div class="actions span-2"><button id="refresh-devices" type="button" class="secondary">Find devices</button><button id="speaker-test" type="button" class="secondary">Test speaker</button></div>
+          <label>Speech recognition<select id="stt-service"><option value="browser">Browser speech</option><option value="vosk">Vosk offline</option><option value="openai">OpenAI Whisper</option><option value="groq">Groq Whisper</option><option value="deepgram">Deepgram</option><option value="whisper_lan">LAN Whisper</option></select></label>
+          <label>Speech output<select id="tts-service"><option value="browser">System voice</option><option value="off">Text only</option><option value="openai">OpenAI TTS</option><option value="elevenlabs">ElevenLabs</option><option value="gemini">Gemini TTS</option><option value="piper">LAN Piper</option><option value="kokoro">LAN Kokoro</option></select></label>
+          <label id="stt-model-row">Recognition model<input id="stt-model" placeholder="Provider default"></label>
+          <label id="tts-model-row">Speech model<input id="tts-model" placeholder="Provider default"></label>
+          <label id="stt-key-row">Recognition API key<input id="stt-key" type="password" autocomplete="new-password"></label>
+          <label id="tts-key-row">Speech API key<input id="tts-key" type="password" autocomplete="new-password"></label>
+          <label id="stt-url-row">Recognition base URL<input id="stt-url" type="url" placeholder="http://localhost:8000/v1"></label>
+          <label id="tts-url-row">Speech base URL<input id="tts-url" type="url" placeholder="http://localhost:8880/v1"></label>
+          <label id="tts-voice-row">Voice or voice ID<input id="tts-voice" placeholder="Provider default"></label>
+          <label>Language<input id="language" maxlength="22" placeholder="en"></label>
+          <label class="span-2">Personality<textarea id="personality" rows="3" maxlength="4000"></textarea></label>
+          <label>Offline wake phrase<input id="wake-phrase" maxlength="90" placeholder="hello computer"></label>
+          <label>Voice activity threshold<input id="vad" type="number" min="0.005" max="0.16" step="0.001"></label>
+          <label class="span-2">Vosk model folder<input id="vosk-model" placeholder="Absolute path to an extracted Vosk model"></label>
+          <label>Vosk Python executable<input id="vosk-python" placeholder="python"></label>
+          <label class="check"><input id="pop-gate" type="checkbox"> Filter unmute pops</label>
+          <label class="span-2">Custom alarm sound<input id="alarm-sound" type="file" accept="audio/*"></label>
+          <div class="actions span-2" id="alarm-sound-options" hidden><button id="remove-alarm-sound" type="button" class="text-button">Use the default alarm tone</button></div>
+          <div class="actions span-2"><button class="primary" type="submit">Save voice settings</button><button id="wake" type="button" class="secondary" aria-pressed="false">Enable offline wake</button><button id="handsfree" type="button" class="secondary" aria-pressed="false">Start realtime listening</button></div>
+          <p id="voice-result" class="span-2 field-note" role="status"></p>
+        </form>
+      </section>
+
+      <section id="studio-panel" class="panel" role="tabpanel" aria-labelledby="studio-tab" hidden>
+        <div class="section-title"><div><h2>Eye Studio</h2><p>See changes on the face as you edit.</p></div></div>
+        <div class="studio-animation">
+          <label class="check"><input id="allow-ai-custom-animations" type="checkbox" aria-describedby="animation-setting-state" disabled>Let the AI Create Its Own Animations</label>
+          <p id="animation-setting-state" class="field-note" role="status">Built-in presets only</p>
+          <button type="button" id="test-animation" class="secondary">Test composed animation and return</button>
+        </div>
+        <label class="field">Expression library<select id="expression-list"></select></label>
+        <fieldset class="studio-controls" id="eye-controls"><legend>Shape and color</legend>
+          <label>Left shape<select id="left-shape"></select></label><label>Right shape<select id="right-shape"></select></label>
+          <label>Left color<input id="left-color" type="color" value="#53dcff"></label><label>Right color<input id="right-color" type="color" value="#53dcff"></label>
+          <label>Left height<input id="left-height" type="range" min="4" max="134" value="110"></label><label>Right height<input id="right-height" type="range" min="4" max="134" value="110"></label>
+        </fieldset>
+        <label class="field">Expression JSON<textarea id="expression-json" class="code" rows="10" maxlength="96000" spellcheck="false"></textarea></label>
+        <div class="studio-save"><label>Save as<input id="expression-name" maxlength="48" placeholder="my_expression"></label><div class="actions"><button type="button" id="preview-expression" class="secondary">Preview</button><button type="button" id="save-expression" class="primary">Save</button><button type="button" id="remove-expression" class="text-button">Remove</button></div></div>
+        <p id="studio-result" class="field-note" role="status"></p>
+      </section>
+
+      <section id="activity-panel" class="panel" role="tabpanel" aria-labelledby="activity-tab" hidden>
+        <div class="section-title"><div><h2>Activity</h2><p>Latency, timers, memory, and tool settings.</p></div><button id="clear-activity" type="button" class="secondary">Clear log</button></div>
+        <ol id="activity-log" class="activity-log" aria-label="Live activity"></ol>
+        <details open><summary>Timers, alarms, and reminders</summary><form id="timer-form" class="compact-form"><input id="timer-label" aria-label="Timer label" placeholder="Timer label" maxlength="160"><input id="timer-seconds" type="number" aria-label="Timer seconds" min="1" placeholder="Seconds" required><button type="submit" class="secondary">Add timer</button></form><ul id="timers" class="records"></ul></details>
+        <details><summary>Memory</summary><form id="memory-form" class="compact-form"><input id="memory-name" aria-label="Fact name" placeholder="Fact name" required maxlength="80"><input id="memory-value" aria-label="Fact value" placeholder="Value" required maxlength="1800"><button type="submit" class="secondary">Save fact</button></form><ul id="memory" class="records"></ul></details>
+        <details><summary>Integrations</summary><form id="integrations-form"><label class="field">Web search provider<select id="search-service"><option value="auto">Automatic</option><option value="gemini">Google Search · Gemini</option><option value="duckduckgo">DuckDuckGo · Instant Answers</option><option value="brave">Brave Search</option><option value="tavily">Tavily</option></select></label><label class="field">Advanced integration settings<textarea id="integrations-json" rows="12" class="code" spellcheck="false"></textarea></label><p class="field-note">Google Search uses the Gemini key saved in Connections and requires Search Grounding quota.</p><button type="submit" class="secondary">Save integrations</button><p class="field-note" id="integrations-result" role="status"></p></form></details>
+      </section>
+      <p id="feedback" class="feedback" role="status"></p>
+    </section>
+  </main>
+
+  <dialog id="camera-dialog"><h2>Capture one camera frame?</h2><p id="camera-question"></p><p>The frame is sent to your selected vision model. The camera closes after capture.</p><div class="actions"><button id="camera-decline" type="button" class="secondary">Decline</button><button id="camera-accept" type="button" class="primary">Allow once</button></div></dialog>
+</body>
+</html>

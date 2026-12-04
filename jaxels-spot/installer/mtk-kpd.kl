@@ -1,0 +1,6 @@
+# The Echo Spot's keypad, as jaxels uses it (written by the jaxels installer where the system had no mtk-kpd.kl).
+# The mute button reports KEY_POWER; jaxels reads it as F12: tap = mic mute, hold 3 s = power menu. WAKE lets it wake
+# the screen like the power key did.
+key 114   VOLUME_DOWN
+key 115   VOLUME_UP
+key 116   F12               WAKE

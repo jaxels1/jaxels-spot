@@ -1,0 +1,117 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { bearer, endpoint, http } from './providers.mjs';
+
+export function wav(pcm, rate = 16000) {
+  const header = Buffer.alloc(44);
+  header.write('RIFF'); header.writeUInt32LE(36 + pcm.length, 4); header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24); header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32); header.writeUInt16LE(16, 34); header.write('data', 36); header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
+
+export function resample16to24(data) {
+  const frames = data.length >> 1, target = Buffer.alloc(Math.floor(frames * 1.5) * 2);
+  for (let i = 0; i < target.length / 2; i++) {
+    const x = i * 2 / 3, a = Math.floor(x), b = Math.min(frames - 1, a + 1);
+    target.writeInt16LE(Math.round(data.readInt16LE(a*2) * (1 - (x-a)) + data.readInt16LE(b*2) * (x-a)), i*2);
+  }
+  return target;
+}
+
+const worker = fileURLToPath(new URL('./vosk_worker.py', import.meta.url));
+const bounded = (value, max) => Buffer.from(String(value || '').slice(0, max * 2), 'base64');
+const requireKey = (key) => { if (!key) throw new Error('Save an API key for this speech service.'); return key; };
+
+export function openVosk(config, callbacks, wake = false) {
+  const { python, model } = config.offline;
+  if (!model) throw new Error('Enter the extracted Vosk model folder in Voice first.');
+  const child = spawn(python || 'python', [worker, model, wake ? config.wakePhrase : ''], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '', stopped = false;
+  const fail = (error) => { if (!stopped) { stopped = true; callbacks.error(error); child.kill(); } };
+  child.on('error', (error) => fail(new Error(`Cannot start Vosk Python · ${error.message}`)));
+  child.stdin.on('error', (error) => fail(error));
+  child.stderr.on('data', (chunk) => { stderr = (stderr + String(chunk)).slice(-500); });
+  child.on('close', (code) => { if (code && !stopped) fail(new Error(`Vosk could not start or stopped · ${stderr.trim() || code}`)); });
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    try { callbacks.message(JSON.parse(line)); } catch (error) { fail(error); }
+  });
+  return {
+    send(data) { if (!stopped && child.stdin.writable && child.stdin.writableLength < 128_000) child.stdin.write(data); },
+    end(data) { if (!stopped && child.stdin.writable) child.stdin.end(data); },
+    close() { stopped = true; child.kill(); },
+  };
+}
+
+export async function transcribe(config, data, signal) {
+  const pcm = bounded(data, 1_500_000);
+  if (pcm.length < 1200 || pcm.length % 2) throw new Error('Record a little more speech.');
+  const { service, model, url, key } = config.stt;
+  if (service === 'vosk') return new Promise((resolve, reject) => {
+    let text = '', process;
+    const dispose = () => { clearTimeout(timeout); signal?.removeEventListener('abort', abort); process?.close(); };
+    const abort = () => { dispose(); reject(new Error('Transcription cancelled.')); };
+    const timeout = setTimeout(() => { dispose(); reject(new Error('Offline transcription timed out.')); }, 30_000);
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      process = openVosk(config, { message(event) {
+        if (event.ready) process.end(pcm);
+        if (event.text) text += `${event.text} `;
+        if (event.done) { dispose(); resolve(text.trim()); }
+      }, error(error) { dispose(); reject(error); } });
+    } catch (error) { dispose(); reject(error); }
+  });
+  const recording = wav(pcm);
+  if (service === 'deepgram') {
+    const query = new URLSearchParams({ model: model || 'nova-3', smart_format: 'true' });
+    if (config.language) query.set('language', config.language);
+    const response = await http(`https://api.deepgram.com/v1/listen?${query}`, { method: 'POST', signal,
+      headers: { authorization: `Token ${requireKey(key)}`, 'content-type': 'audio/wav' }, body: recording });
+    return (await response.json()).results?.channels?.[0]?.alternatives?.[0]?.transcript || '';
+  }
+  const base = { openai: 'https://api.openai.com/v1', groq: 'https://api.groq.com/openai/v1', whisper_lan: url }[service];
+  if (!base) throw new Error('Choose a server speech recognition service.');
+  const form = new FormData();
+  form.append('file', new Blob([recording], { type: 'audio/wav' }), 'speech.wav');
+  form.append('model', model || (service === 'groq' ? 'whisper-large-v3' : 'whisper-1'));
+  if (config.language) form.append('language', config.language);
+  const auth = service === 'whisper_lan' ? key : requireKey(key || (service === 'openai' ? config.providers.openai.key : ''));
+  return (await (await http(endpoint(base, 'audio/transcriptions'), { method: 'POST', headers: bearer(auth), body: form, signal })).json()).text || '';
+}
+
+export async function speech(config, text, signal) {
+  const { service, model, voice, url, key } = config.tts;
+  if (service === 'browser' || service === 'off') return null;
+  let response;
+  if (service === 'elevenlabs') {
+    if (!voice) throw new Error('Enter your ElevenLabs voice ID in Voice.');
+    response = await http(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'xi-api-key': requireKey(key) }, signal,
+      body: JSON.stringify({ text, model_id: model || 'eleven_flash_v2_5' }),
+    });
+  } else if (service === 'gemini') {
+    if (!model) throw new Error('Enter a Gemini TTS model in Voice.');
+    response = await http(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model.replace(/^models\//, ''))}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': requireKey(key || config.providers.gemini.key) }, signal,
+      body: JSON.stringify({ contents: [{ parts: [{ text: `Read this aloud as written: ${text}` }] }], generationConfig: {
+        responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } },
+      } }),
+    });
+    const part = (await response.json()).candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
+    if (!part) throw new Error('Gemini returned no synthesized audio.');
+    const rate = Number(part.mimeType?.match(/rate=(\d+)/)?.[1]) || 24000;
+    return { mime: 'audio/wav', data: wav(Buffer.from(part.data, 'base64'), rate).toString('base64') };
+  } else if (service === 'piper') {
+    response = await http(endpoint(url, ''), { method: 'POST', signal, headers: { 'content-type': 'application/json', ...bearer(key) }, body: JSON.stringify({ text }) });
+  } else {
+    const local = service === 'kokoro';
+    const base = local ? url : 'https://api.openai.com/v1';
+    response = await http(endpoint(base, 'audio/speech'), { method: 'POST', signal,
+      headers: { 'content-type': 'application/json', ...bearer(local ? key : requireKey(key || config.providers.openai.key)) },
+      body: JSON.stringify({ input: text, model: model || (local ? 'kokoro' : 'gpt-4o-mini-tts'), voice: voice || (local ? 'af_heart' : 'marin'), response_format: 'mp3' }),
+    });
+  }
+  return { mime: response.headers.get('content-type') || 'audio/mpeg', data: Buffer.from(await response.arrayBuffer()).toString('base64') };
+}

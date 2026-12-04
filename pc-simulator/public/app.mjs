@@ -1,0 +1,781 @@
+import { native, onSpot, remote, spot, uuid } from './spot.mjs';
+import { qrMatrix } from './qr.mjs';
+import { AudioIO, base64, rms } from './audio.mjs';
+import { builtins, clamp } from './eye-dsl.mjs';
+import { DEFAULT_REACTION_MS, ExpressionLifecycle } from './expression-lifecycle.mjs';
+import { installCompanion } from './companion.mjs';
+import { showSearchResult } from './search-result.mjs';
+import { TextPerformer, cueFilter, firstImpression, parseCue } from './performance.mjs';
+import { normalizeGesture, tuneExpression } from './agent-eyes.mjs';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('face'); canvas.tabIndex = 0;
+const shell = $('shell');
+const client = uuid();
+const state = { settings: null, expressions: builtins, alarms: [], memory: [] };
+const startup = matchMedia('(prefers-reduced-motion: reduce)');
+let online = false, muted = false, night = false, privateCamera = false, played = false, serviceState = 'idle';
+let currentTurn = '', reply = null, nativeUser = null, shown = null, alarmTimer;
+let capture = null, recognition = null, offline = false, handsFree = false, readyNative = false, nativeOpening = null;
+let camera = null, wakeCooldown = 0, lastInteraction = performance.now();
+const transmissions = { realtime: { pending: 0, task: Promise.resolve(), epoch: 0 }, wake: { pending: 0, task: Promise.resolve(), epoch: 0 } };
+
+function note(text, error = false, id = 'feedback') {
+  const node = $(id); node.textContent = text; node.dataset.error = String(error);
+}
+function log(text) {
+  const row = document.createElement('li'), clock = document.createElement('time');
+  clock.textContent = new Date().toLocaleTimeString(); row.append(clock, document.createTextNode(text));
+  const list = $('activity-log'); list.append(row);
+  while (list.children.length > 90) list.firstElementChild.remove();
+  list.scrollTop = list.scrollHeight;
+}
+
+async function api(path, input) {
+  const separator = path.includes('?') ? '&' : '?';
+  const url = `/api/${path}${separator}client=${client}`;
+  const result = await fetch(url, input === undefined ? {} : {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  });
+  const data = await result.json();
+  if (!result.ok) throw new Error(data.error || `Local server returned ${result.status}.`);
+  return data;
+}
+
+const labels = { idle: 'Ready', listening: 'Listening', speaking: 'Speaking', thinking: 'Thinking', browsing: 'Browsing the web', muted: 'Microphone muted', night: 'Night mode', alarm: 'Alarm', timer: 'Timer running' };
+const lease = new ExpressionLifecycle(() => { 
+  const reaction = shown; shown = null; updateFace(true); reaction?.onReturn?.();
+});
+let shellReady = false, bootPending = false, baseMode = '', activeTimer = null, quickOpen = false, requestEpoch = 0;
+const radial = $('radial');
+let bootFromLoading = false;
+const searches = new Map(), works = new Map();
+let textActing = false, textSettle;
+// The performer plays each reply at speaking pace: model cues land on their words, and automatic reactions fill the rest.
+// Tool work, searches and visuals wait their turn in the same queue, so "let me check" finishes before the loading face.
+const performer = new TextPerformer({
+  gesture: (gesture) => { if (baseMode !== 'muted') sendShell('gesture', gesture); },
+  cue: (event) => applyFaceEvent(event),
+  active: (on) => {
+    // With speech off, the performer drives the talking face. With speech on, audio does, and this only refreshes busy state.
+    clearTimeout(textSettle);
+    if (on) { textActing = state.settings?.tts.service === 'off'; updateFace(); return; }
+    textSettle = setTimeout(() => { textActing = false; updateFace(); }, 700);
+  },
+});
+function sendShell(command, data = {}) {
+  if (shellReady) shell.contentWindow.postMessage({ jaxelsShell: command, ...data }, location.origin);
+}
+window.addEventListener('message', (event) => {
+  if (event.origin !== location.origin || event.source !== shell.contentWindow) return;
+  if (event.data?.jaxelsShell === 'menu-progress') {
+    const amount = clamp(event.data.amount, 0, 1);
+    // The power menu shares the shell's menu motion; it is shown and hidden by openPower.
+    if (powerFade) {
+      power.style.setProperty('--menu-progress', amount);
+      if (!powerOpen && amount < .02) { powerFade = false; power.hidden = true; }
+      return;
+    }
+    radial.style.setProperty('--menu-progress', amount);
+    radial.hidden = !quickOpen && amount < .02;
+    return;
+  }
+  if (event.data?.jaxelsShell !== 'ready' || shellReady) return;
+  shellReady = true; updateFace(true);
+  if (shown && baseMode !== 'browsing') sendShell('reaction', shown.visual);
+  // The Spot's launcher starts where Android's boot animation ends: the loading lights, then the eyes open.
+  else if (bootPending) sendBoot();
+  bootPending = false;
+  if (quickOpen) sendShell('menu', { open: true });
+});
+
+function requestShellReady() {
+  if (!shellReady) shell.contentWindow.postMessage({ jaxelsShell: 'hello' }, location.origin);
+}
+shell.addEventListener('load', requestShellReady);
+requestShellReady();
+
+function updateFace(force = false) {
+  const busy = Boolean(currentTurn || performer.busy || searches.size || works.size || played || audio.pending || ['thinking', 'speaking'].includes(serviceState));
+  lease.setBusy(busy);
+  $('interrupt').disabled = !(busy || capture || alarmTimer);
+  const mode = muted ? 'muted' : alarmTimer ? 'alarm' : capture ? 'listening' : searches.size ? 'browsing' : works.size ? 'thinking' : played || textActing ? 'speaking' : serviceState !== 'idle' ? serviceState :
+    handsFree && readyNative ? 'listening' : night || Number($('ambient').value) < 15 || performance.now() - lastInteraction > 240000 ? 'night' :
+    activeTimer ? 'timer' : 'idle';
+  if (mode !== baseMode && (mode === 'muted' || mode === 'night')) { lease.clear(); shown = null; }
+  const label = (mode === 'browsing' && searches.values().next().value === 'Google Search' ? 'Searching Google' : mode === 'speaking' && textActing && !played ? 'Replying' : labels[mode]) + (mode === 'idle' && offline ? ' · Offline wake enabled' : '');
+  const faceState = $('face-state');
+  if (faceState.textContent !== label) faceState.textContent = label;
+  if (faceState.dataset.mode !== mode) faceState.dataset.mode = mode;
+  if (mode !== baseMode || force) {
+    const resume = baseMode === 'browsing' && mode !== 'browsing' && shown;
+    const showBase = mode === 'browsing' || !shown;
+    baseMode = mode;
+    sendShell('base', { mode, timer: activeTimer, preserve: !showBase });
+    if (showBase) canvas.dataset.mode = mode;
+    if (resume) {
+      canvas.dataset.mode = shown.visual.action || 'expression';
+      sendShell('reaction', shown.visual);
+    }
+  }
+}
+
+function displayExpression(spec, duration, { action, value, name, agent = false, onReturn } = {}) {
+  if (baseMode === 'muted' && agent) return;
+  if (spec === builtins.neutral || action === 'idle') { useStandardFace(); onReturn?.(); return; }
+  const ms = duration ?? spec?.durationMs ?? DEFAULT_REACTION_MS;
+  shown = { visual: { spec, action, value, name, agent, duration: ms }, onReturn };
+  if (baseMode !== 'browsing') {
+    canvas.dataset.mode = action || 'expression';
+    sendShell('reaction', shown.visual);
+  }
+  lease.show({ duration: ms, speechAware: agent });
+}
+function useStandardFace() { lease.clear(); shown = null; updateFace(true); }
+function setMode(mode) { if (mode !== 'idle') lastInteraction = performance.now(); serviceState = mode; updateFace(); }
+
+function showScheduledTimer(items) {
+  const now = Date.now();
+  const timer = items.filter(({ kind, fired, due }) => kind === 'timer' && !fired && due > now).sort((a, b) => a.due - b.due)[0];
+  if (timer?.id === activeTimer?.id) return;
+  activeTimer = timer ? { id: timer.id, remaining: timer.due - now, due: timer.due } : null;
+  updateFace(true);
+}
+
+let speechGap;
+function setPlayed(playing) {
+  if (played === playing) return;
+  played = playing; sendShell('speech-active', { active: playing }); updateFace();
+}
+const audio = new AudioIO(onMic, (playing) => {
+  clearTimeout(speechGap);
+  // A short gap between two spoken sentences keeps the talking face, so it does not flick to idle and back.
+  if (playing || !currentTurn) setPlayed(playing);
+  else speechGap = setTimeout(() => setPlayed(false), 450);
+  if (!playing && !audio.pending) afterSpeech.splice(0).forEach((fn) => fn());
+}, (message) => { note(message, true); log(message); }, (sample) => sendShell('speech-motion', sample));
+
+// A voiced turn performs each sentence as its audio starts; a text-only turn performs the words as they stream in.
+const voicedTurn = (data) => Boolean(data.turn) && state.settings?.tts.service !== 'off';
+function textPerformance(text, data = {}) { if (text && !voicedTurn(data)) performer.push(text); }
+function cueEvent(raw) {
+  const cue = parseCue(raw);
+  if (!cue) return null;
+  // A feeling while talking is a tint, not a mask: 70% unless the model gives an intensity (same as the server).
+  if (cue.expression) return { type: 'expression', name: cue.expression, spec: tuneExpression(builtins[cue.expression], { intensity: cue.intensity ?? .7 }),
+    tuned: true, agent: true, cue: true };
+  try { return { type: 'gesture', ...normalizeGesture(cue), agent: true, cue: true }; } catch { return null; }
+}
+// Splits a spoken sentence into its words, punctuation and cues, each with its place in the spoken text.
+// As the voice reaches each word, everything up to it is performed, so reactions land on the word being said.
+function voicedSentence(text) {
+  const parts = [];
+  let clean = '';
+  const filter = cueFilter((words) => { parts.push({ at: clean.length, words }); clean += words; },
+    (raw) => { const event = cueEvent(raw); if (event) parts.push({ at: clean.length, event }); });
+  filter.push(text); filter.finish();
+  const lead = clean.length - clean.trimStart().length, items = [];
+  for (const part of parts) {
+    if (part.event) { items.push({ at: Math.max(0, part.at - lead), event: part.event }); continue; }
+    for (const token of part.words.matchAll(/[\p{L}\p{N}'’]+|[^\s\p{L}\p{N}]+/gu)) items.push({ at: Math.max(0, part.at + token.index - lead), words: token[0] });
+  }
+  let next = 0;
+  const release = (upTo) => {
+    while (next < items.length && items[next].at <= upTo) {
+      const item = items[next++];
+      if (item.event) performer.cue(item.event); else performer.pushNow(item.words);
+    }
+  };
+  return { clean: clean.trim(), start: () => release(0), progress: release };
+}
+// Speech that is still queued or playing goes first too, so a voiced "let me check" is heard before the loading face.
+const afterSpeech = [];
+// speech: fn queues audio itself, so it may join the audio queue behind sentences already playing.
+// Anything else that waited in the performer's queue checks again when its turn comes, because a sentence queued
+// just before it may have started speaking in the meantime (for example, the answer after the weather visual).
+function staged(fn, holdMs = 0, speech = false) {
+  if (audio.pending > 0) { afterSpeech.push(() => staged(fn, holdMs, speech)); return; }
+  const run = speech ? fn : () => { if (audio.pending > 0) afterSpeech.push(() => staged(fn, holdMs)); else fn(); };
+  if (performer.busy) performer.after(run, holdMs); else { fn(); if (holdMs) performer.after(() => {}, holdMs); }
+}
+
+function applyFaceEvent(data) {
+  if (data.type === 'gesture' || data.gesture) { if (baseMode !== 'muted') sendShell('gesture', data); return; }
+  // A tuned neutral (for example, neutral looking left) is a real pose, not a request for the standard face.
+  if (data.name === 'neutral' && !data.tuned) useStandardFace();
+  else displayExpression(data.spec, data.duration, data);
+  if (data.spec) companion.receiveExpression(data.name, data.spec, data.saved);
+}
+
+// Slow work (a tool or a search) shows its working face. If nothing was said first, the eyes still think, then commit.
+function beginWork(map, id, value) {
+  if (!performer.started) {
+    performer.cued = true;
+    // This runs while the tool works, so it only adds a moment when the tool answers faster than the beat.
+    performer.after(() => sendShell('gesture', { gesture: 'ponder', source: 'auto', x: Math.random() < .5 ? -1 : 1, duration_ms: 760 }), 620);
+    performer.after(() => sendShell('gesture', { gesture: 'eager', source: 'auto', duration_ms: 700 }), 480);
+  }
+  // The working face stays up long enough to read as a beat, even when the tool answers at once.
+  staged(() => { map.set(id, value); updateFace(); }, 700);
+}
+function endWork(map, id) { staged(() => { map.delete(id); updateFace(); }); }
+
+function resetPerformance() {
+  clearTimeout(textSettle); textActing = false; performer.reset(); works.clear(); afterSpeech.length = 0; sendShell('speech-reset');
+}
+
+function resetTransmission(name) {
+  const channel = transmissions[name]; channel.epoch++; channel.pending = 0; channel.task = Promise.resolve();
+}
+function sendChunk(name, bytes) {
+  const channel = transmissions[name], epoch = channel.epoch;
+  if (channel.pending >= 36) return;
+  channel.pending++;
+  channel.task = channel.task.then(() => {
+    if (epoch !== channel.epoch) return;
+    return fetch(`/api/audio?client=${client}&target=${name}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes })
+      .then((response) => { if (!response.ok) throw new Error('The audio stream closed.'); });
+  }).catch((error) => { if (epoch === channel.epoch) note(error.message, true); })
+    .finally(() => { if (epoch === channel.epoch) channel.pending--; });
+}
+
+let lastMicMotion = 0;
+function onMic(bytes) {
+  if (muted || !state.settings) return;
+  const power = rms(bytes);
+  const now = performance.now();
+  if (state.settings.popGate && capture && now - capture.at < 200 && power > .48) return;
+  if (baseMode === 'listening' && now - lastMicMotion > 59) {
+    lastMicMotion = now;
+    const gate = state.settings.vad;
+    sendShell('mic-level', { level: clamp((power - gate) / (gate * 5), 0, 1) });
+  }
+  if (offline && !capture && !handsFree) sendChunk('wake', bytes);
+  if (handsFree) { if (readyNative) sendChunk('realtime', bytes); return; }
+  if (!capture || capture.browser) return;
+  if (power >= state.settings.vad) { capture.lastSpeech = now; capture.spoke = true; }
+  if (capture.native && readyNative) sendChunk('realtime', bytes);
+  else if (capture.chunks.length < 430) capture.chunks.push(bytes);
+  if (now - capture.at > 30000 || capture.auto && ((capture.spoke && now - capture.lastSpeech > 720) || (!capture.spoke && now - capture.at > 6100))) {
+    void finishCapture();
+  }
+}
+
+function bubble(side, initial = '') {
+  $('welcome').hidden = true;
+  const block = document.createElement('div'), name = document.createElement('small'), text = document.createElement('span');
+  block.className = `bubble ${side}`; name.textContent = side === 'user' ? 'You' : 'jaxels'; text.textContent = initial;
+  block.append(name, text); $('conversation').append(block);
+  while ($('conversation').children.length > 42) $('conversation').children[1].remove();
+  scrollTalk(); return text;
+}
+const conversation = $('conversation'), jumpLatest = $('jump-latest');
+let followConversation = true, scrollFrame = 0;
+conversation.addEventListener('scroll', () => {
+  followConversation = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight <= 32;
+  jumpLatest.hidden = followConversation;
+}, { passive: true });
+function scrollTalk(force = false) {
+  if (force) { followConversation = true; jumpLatest.hidden = true; }
+  if (scrollFrame || !followConversation) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    if (followConversation) conversation.scrollTop = conversation.scrollHeight;
+  });
+}
+jumpLatest.onclick = () => { scrollTalk(true); conversation.focus({ preventScroll: true }); };
+
+function interrupt(send = true, preserveCapture = false) {
+  requestEpoch++; resetPerformance();
+  const playedMs = audio.heardMs();
+  searches.clear(); audio.interrupt(); currentTurn = ''; reply = null; nativeUser = null;
+  if (!preserveCapture) discardCapture();
+  setMode('idle');
+  if (send && online) return api('interrupt', { playedMs }).catch((error) => log(error.message));
+}
+
+async function submit(input) {
+  if (!online) { note('Waiting for the local simulator connection.', true); return; }
+  // Cut off mid-reply, the eyes blink as they stop, like someone interrupted, unless what you said gets its own reaction.
+  const cutOff = Boolean(played || audio.pending || performer.playing);
+  const interrupted = interrupt(true, true);
+  const queued = requestEpoch;
+  await interrupted;
+  if (queued !== requestEpoch) return;
+  note(''); useStandardFace();
+  const turn = uuid(); currentTurn = turn; reply = null; performer.reset(); works.clear(); setMode(input.audio ? 'listening' : 'thinking');
+  if (!(input.text && firstImpression(input.text)) && cutOff) sendShell('gesture', { gesture: 'blink', source: 'auto' });
+  react(input.text);
+  try { await api('turn', { ...input, turn, speak: !remote }); }
+  catch (error) { if (currentTurn === turn) { currentTurn = ''; note(error.message, true); setMode('idle'); } }
+}
+
+// The face reacts to what you said the moment it arrives (see firstImpression), before any reply.
+function react(text) {
+  const reaction = text && baseMode !== 'muted' ? firstImpression(text) : null;
+  if (reaction) sendShell('gesture', { ...reaction, source: 'auto' });
+}
+
+function buttonSpeech(active) {
+  $('push').setAttribute('aria-pressed', String(active));
+  $('push').textContent = active ? 'Finish speaking' : 'Push to talk';
+  updateFace();
+}
+
+function discardCapture() {
+  capture = null;
+  if (recognition) { const recognizer = recognition; recognition = null; try { recognizer.abort(); } catch {} }
+  if (!offline && !handsFree) audio.stopMic();
+  buttonSpeech(false);
+}
+
+async function openNative(continuous = false) {
+  if (readyNative) return;
+  nativeOpening ??= api('realtime/start', { handsFree: continuous }).then(() => { readyNative = true; });
+  try { await nativeOpening; } finally { nativeOpening = null; }
+}
+
+async function startCapture(automatic = false) {
+  if (!online || !state.settings || capture) return;
+  if (muted) { note('Unmute the microphone first.', true); return; }
+  if (handsFree) { void interrupt(true, true); return; }
+  const settings = state.settings;
+  const native = settings.mode === 'realtime';
+  const BrowserRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!native && settings.stt.service === 'browser' && !BrowserRecognition) {
+    note('Browser speech is unavailable here. Select a speech service in Voice, or use Chrome or Edge.', true); return;
+  }
+  const recording = { native, auto: automatic, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' };
+  capture = recording;
+  useStandardFace(); buttonSpeech(true); setMode('listening'); note('');
+  try {
+    await interrupt(true, true);
+    if (capture !== recording) return;
+    if (recording.browser) {
+      const recognizer = new BrowserRecognition(); recognition = recognizer;
+      recognizer.lang = settings.language || navigator.language;
+      recognizer.continuous = false; recognizer.interimResults = false;
+      recognizer.onresult = (event) => {
+        if (recognition !== recognizer) return;
+        const transcript = Array.from(event.results).filter((result) => result.isFinal).map((result) => result[0].transcript).join(' ');
+        if (!transcript.trim()) return;
+        recognition = null; discardCapture(); void submit({ text: transcript });
+      };
+      recognizer.onerror = (event) => { if (recognition === recognizer) { discardCapture(); setMode('idle'); note(`Browser speech · ${event.error}. You can select another recognizer in Voice.`, true); } };
+      recognizer.onend = () => { if (recognition === recognizer) { discardCapture(); setMode('idle'); } };
+      recognizer.start(); return;
+    }
+    const opening = native ? openNative() : null;
+    if (opening) opening.catch(() => {});
+    await audio.startMic();
+    if (capture !== recording) return;
+    recording.at = performance.now();
+    if (opening) {
+      await opening;
+      if (capture === recording) { for (const chunk of recording.chunks) sendChunk('realtime', chunk); recording.chunks = []; }
+    }
+  } catch (error) { if (capture === recording) { discardCapture(); setMode('idle'); note(error.message, true); } }
+}
+
+async function finishCapture() {
+  const recording = capture;
+  if (!recording) return;
+  if (recording.browser) { try { recognition?.stop(); } catch {} return; }
+  capture = null;
+  if (!offline && !handsFree) audio.stopMic();
+  buttonSpeech(false);
+  setMode('thinking');
+  try {
+    if (recording.native) {
+      await openNative(); for (const chunk of recording.chunks) sendChunk('realtime', chunk);
+      recording.chunks = []; await transmissions.realtime.task;
+      await api('realtime/commit', {});
+      if (!recording.spoke) { setMode('idle'); note('No speech detected. You can lower the activity threshold in Voice.'); }
+      return;
+    }
+    if (!recording.chunks.length) throw new Error('No microphone audio was captured.');
+    const waveform = new Uint8Array(recording.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
+    let offset = 0; for (const chunk of recording.chunks) { waveform.set(new Uint8Array(chunk), offset); offset += chunk.byteLength; }
+    await submit({ audio: base64(waveform) });
+  } catch (error) { note(error.message, true); setMode('idle'); }
+}
+
+async function toggleWake() {
+  if (offline) {
+    offline = false; resetTransmission('wake'); await api('wake/stop', {});
+    if (!capture && !handsFree) audio.stopMic(); syncVoiceButtons(); updateFace(); return;
+  }
+  if (muted) throw new Error('Unmute the microphone first.');
+  if (handsFree) throw new Error('Stop realtime listening before enabling offline wake.');
+  await audio.startMic();
+  try { await api('wake/start', {}); note('Loading the local Vosk model…', false, 'voice-result'); }
+  catch (error) { if (!capture) audio.stopMic(); throw error; }
+}
+
+async function toggleHandsFree() {
+  if (handsFree) {
+    handsFree = false; readyNative = false; resetTransmission('realtime');
+    audio.stopMic(); await api('realtime/stop', {}); void interrupt(false); syncVoiceButtons(); return;
+  }
+  if (muted || offline) throw new Error('Realtime listening needs an unmuted microphone and offline wake turned off.');
+  if (state.settings.mode !== 'realtime') throw new Error('Select Native realtime audio in Connections.');
+  if (readyNative) { await api('realtime/stop', {}); readyNative = false; }
+  handsFree = true; note('Connecting realtime audio…', false, 'voice-result');
+  try { await Promise.all([openNative(true), audio.startMic()]); syncVoiceButtons(); note('Realtime mic is on.', false, 'voice-result'); }
+  catch (error) { handsFree = false; readyNative = false; audio.stopMic(); void api('realtime/stop', {}).catch(() => {}); throw error; }
+}
+
+function syncVoiceButtons() {
+  $('wake').setAttribute('aria-pressed', String(offline)); $('handsfree').setAttribute('aria-pressed', String(handsFree));
+  $('wake').textContent = offline ? 'Turn off offline wake' : 'Enable offline wake';
+  $('handsfree').textContent = handsFree ? 'Stop realtime listening' : 'Start realtime listening';
+}
+
+function stopAllVoice() {
+  offline = false; handsFree = false; readyNative = false;
+  resetTransmission('wake'); resetTransmission('realtime'); discardCapture(); audio.stopMic(); syncVoiceButtons();
+  resetPerformance(); searches.clear(); audio.interrupt(); currentTurn = ''; setMode('idle');
+  if (online) { void api('wake/stop', {}).catch(() => {}); void api('realtime/stop', {}).catch(() => {}); }
+}
+
+function toggleMute() {
+  muted = !muted;
+  if (muted) { void interrupt(); stopAllVoice(); }
+  $('mute').setAttribute('aria-pressed', String(muted)); $('mute').setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
+  $('mute').title = muted ? 'Unmute microphone' : 'Mute microphone'; $('mute').firstElementChild.src = `/assets/${muted ? 'mute' : 'unmute'}.svg`;
+  useStandardFace();
+}
+
+function setVolume(value) {
+  value = clamp(Number(value), 0, 100); $('volume').value = value; $('volume-value').value = `${value}%`;
+  // On the Spot the hardware volume does the attenuation, so the page plays at full level.
+  audio.setVolume(spot ? 1 : value / 100); localStorage.setItem('jaxels-volume', value);
+}
+
+function playAlarm(alarm) {
+  clearTimeout(alarmTimer); alarmTimer = setTimeout(() => { alarmTimer = null; updateFace(true); }, 3000);
+  useStandardFace(); note(`${alarm.kind} · ${alarm.label}`); log(`${alarm.kind} fired · ${alarm.label}`);
+  const sound = state.hasAlarmSound ? fetch('/api/alarm-sound').then(async (response) => {
+    if (!response.ok) throw new Error('Custom alarm sound is unavailable.');
+    await audio.playBlob(await response.blob());
+  }).catch(() => audio.tone()) : audio.tone();
+  void sound.catch((error) => note(error.message, true));
+  if (alarm.kind === 'reminder') audio.enqueue({ text: alarm.label });
+  void companion.refreshRecords();
+}
+
+async function useCamera(accept) {
+  const request = camera; camera = null;
+  if ($('camera-dialog').open) $('camera-dialog').close();
+  if (!request) return;
+  if (!accept) { await api('camera', { id: request.id, decline: true }); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+    const video = document.createElement('video'); video.muted = true; video.srcObject = stream;
+    await video.play();
+    if (!video.videoWidth) await Promise.race([new Promise((resolve) => video.addEventListener('loadeddata', resolve, { once: true })), new Promise((_, reject) => setTimeout(() => reject(new Error('Camera frame timed out.')), 5000))]);
+    const frame = document.createElement('canvas'); frame.width = 640; frame.height = Math.round(video.videoHeight * 640 / video.videoWidth);
+    frame.getContext('2d').drawImage(video, 0, 0, frame.width, frame.height);
+    stream.getTracks().forEach((track) => track.stop());
+    await api('camera', { id: request.id, mime: 'image/jpeg', data: frame.toDataURL('image/jpeg', .72).split(',')[1] });
+  } catch (error) { await api('camera', { id: request.id, decline: true }).catch(() => {}); note(error.message, true); }
+  finally { stream?.getTracks().forEach((track) => track.stop()); }
+}
+
+const companion = installCompanion({ state, api, note, log, audio, onExpression: displayExpression, stopVoice: stopAllVoice,
+  toggleWake, toggleHandsFree, onTimer: showScheduledTimer });
+
+function receive(event) {
+  const data = JSON.parse(event.data);
+  if (data.turn && data.turn !== currentTurn) return;
+  switch (data.type) {
+    case 'connected': online = true; $('connection').dataset.online = 'true'; $('connection').lastElementChild.textContent = 'Local server online'; break;
+    case 'delta': if (!reply) reply = bubble('assistant'); reply.textContent += data.text; textPerformance(data.text, data); scrollTalk(); break;
+    case 'transcript':
+      if (data.partial) { nativeUser ??= bubble('user'); nativeUser.textContent += data.text; scrollTalk(); }
+      else { bubble('user', data.text); if (!performer.started && !played) react(data.text); }
+      break;
+    case 'expression': case 'gesture':
+      // Cues belong to their words. Other face events keep their place behind any words still playing.
+      // A system visual such as the weather's sun holds the stage briefly before the words move on.
+      if (data.cue) performer.cue(data); else staged(() => applyFaceEvent(data), data.action && data.action !== 'idle' ? 1500 : 0);
+      break;
+    case 'working':
+      if (data.active) beginWork(works, data.id, data.kind); else endWork(works, data.id);
+      break;
+    case 'audio': case 'speak': {
+      if (remote) break; // A paired phone shows the words; only the Spot speaks.
+      const sentence = voicedSentence(data.text || ''), play = () => audio.enqueue({ ...data, text: sentence.clean, onStart: sentence.start, onProgress: sentence.progress });
+      // Speech that arrives while the loading face or a visual is waiting its turn plays after it, not over it.
+      if (afterSpeech.length || (performer.busy && !performer.playing)) staged(play, 0, true); else play();
+      break;
+    }
+    case 'pcm': if (!remote) audio.sendPcm(data.data, data.rate); break;
+    case 'state': setMode(data.state); break;
+    case 'browse':
+      if (data.active) beginWork(searches, data.id, data.provider); else endWork(searches, data.id);
+      break;
+    case 'search_result': staged(() => { showSearchResult(bubble('assistant', data.answer), data); textPerformance(data.answer, data); scrollTalk(); }); break;
+    case 'done': {
+      const asked = /\?["'”’)]*\s*$/.test(reply?.textContent || '');
+      performer.finish(); staged(() => { searches.clear(); works.clear(); updateFace(); });
+      // Once the last word is heard, the eyes hand the turn over: eye contact, held longer with a tilt after a question.
+      if (reply) staged(() => sendShell('attend', { kind: asked ? 'question' : 'yield', ms: asked ? 4800 : 1800 }));
+      currentTurn = ''; reply = null; nativeUser = null; setMode('idle'); break;
+    }
+    case 'error': resetPerformance(); searches.clear(); currentTurn = ''; note(data.message, true); log(data.message); setMode('idle');
+      if (baseMode !== 'muted') sendShell('gesture', { gesture: 'droop', strength: .5, duration_ms: 1200, source: 'auto' });
+      break;
+    case 'log': log(data.text); break;
+    case 'metric': log(`${data.label} · ${data.ms} ms`); break;
+    case 'interrupt':
+      if (data.requestTruncate) void interrupt(true, true); else void interrupt(false, true);
+      break;
+    case 'wake_status':
+      offline = data.enabled; syncVoiceButtons(); updateFace();
+      if (offline) note(`Listening locally for “${state.settings.wakePhrase}”.`, false, 'voice-result');
+      else if (!handsFree && !capture) audio.stopMic();
+      break;
+    case 'wake':
+      if (offline && !capture && !muted && performance.now() > wakeCooldown) {
+        wakeCooldown = performance.now() + 1500; void startCapture(true);
+      }
+      break;
+    case 'alarm': if (remote) { log(`${data.alarm.kind} fired · ${data.alarm.label}`); void companion.refreshRecords(); } else playAlarm(data.alarm); break;
+    case 'alarms_changed': case 'memory_changed': void companion.refreshRecords(); break;
+    case 'camera':
+      if (privateCamera) { void api('camera', { id: data.id, decline: true }).catch(() => {}); break; }
+      camera = data; $('camera-question').textContent = data.question;
+      if (!$('camera-dialog').open) $('camera-dialog').showModal();
+      break;
+  }
+}
+
+function openQuick(open) {
+  quickOpen = open;
+  $('quick-menu').setAttribute('aria-expanded', String(open));
+  if (open) {
+    radial.hidden = false;
+    radial.inert = false;
+    radial.querySelector('button').focus({ preventScroll: true });
+  } else {
+    $('quick-menu').focus({ preventScroll: true });
+    radial.inert = true;
+    if (!shellReady) radial.hidden = true;
+  }
+  if (!shellReady) radial.style.setProperty('--menu-progress', open ? 1 : 0);
+  sendShell('menu', { open });
+}
+
+// fromLoading: the Spot's launcher starts where Android's boot animation ends, at the loading lights.
+// The browser panel: a QR code and address for the Spot's own settings page, with a 6-digit pairing code.
+// It stays up for two minutes or until the face is tapped.
+async function showBrowserPanel() {
+  try {
+    const pair = await api('pairing/start', {});
+    if (!pair.url) { displayExpression(null, 2400, { action: 'wifi' }); note('Connect the Spot to Wi-Fi first.', true); return; }
+    sendShell('qr-code', { matrix: qrMatrix(pair.url), text: `${pair.address}:${pair.port}`, subtitle: `Code ${pair.code.slice(0, 3)} ${pair.code.slice(3)}` });
+    displayExpression(null, 120000, { action: 'qr' });
+  } catch (error) { note(error.message, true); log(error.message); }
+}
+
+function replayBoot(fromLoading = false) {
+  if (startup.matches) { handOff(); return; }
+  bootFromLoading = fromLoading === true;
+  if (shellReady) sendBoot();
+  else bootPending = true;
+}
+
+function sendBoot() {
+  sendShell('boot', bootFromLoading ? { from: 'loading', phase: Number(native('loadingPhase')) || 0 } : {});
+  if (bootFromLoading) handOff();
+}
+
+// On the Spot the launcher draws the loading lights until the page's own take over; then it fades its copy out.
+let handedOff = false;
+function handOff() {
+  if (!spot || handedOff) return;
+  handedOff = true;
+  native('pageReady');
+}
+if (spot) setTimeout(handOff, 15000);
+
+$('quick-menu').onclick = () => openQuick(!quickOpen);
+$('radial').addEventListener('click', (event) => {
+  const action = event.target.closest('[data-quick]')?.dataset.quick;
+  if (!action) return;
+  openQuick(false);
+  if (action === 'mute') toggleMute();
+  if (action === 'night') { night = !night; useStandardFace(); }
+  if (action === 'reboot') replayBoot();
+  if (spot) {
+    // On the Spot there is no companion panel: Wi-Fi and settings open Android's own screens, and volume shows the level.
+    if (action === 'connections') native('openSettings', 'wifi');
+    if (action === 'settings') void showBrowserPanel();
+    if (action === 'volume') changeVolume($('volume').value);
+  } else {
+    if (action === 'connections') companion.selectTab('connections', true);
+    if (action === 'settings') { $('device-adjust').open = true; $('device-adjust').querySelector('summary').focus(); }
+    if (action === 'volume') { $('device-adjust').open = true; $('volume').focus(); }
+  }
+  if (action === 'camera') {
+    privateCamera = !privateCamera;
+    $('radial').querySelector('[data-quick=camera]').setAttribute('aria-pressed', String(privateCamera));
+    note(privateCamera ? 'Camera access blocked.' : 'Camera requests may be approved one frame at a time.');
+  }
+});
+
+let pointer, hoverSent = 0;
+// A face asleep from inactivity wakes when you come back (the shell plays a sleepy double blink as it opens).
+function wake() {
+  const dozing = baseMode === 'night' && performance.now() - lastInteraction > 240000;
+  lastInteraction = performance.now();
+  if (dozing) updateFace();
+}
+// Hovering over the device: the eyes notice the pointer and follow it for a moment.
+function hover(event) {
+  if (event.pointerType === 'touch' || event.timeStamp - hoverSent < 50) return;
+  wake();
+  hoverSent = event.timeStamp;
+  const box = canvas.getBoundingClientRect();
+  sendShell('attend', { kind: 'pointer', x: (event.clientX - box.left) * 480 / box.width, y: (event.clientY - box.top) * 480 / box.height });
+}
+canvas.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0) return;
+  const box = canvas.getBoundingClientRect();
+  const scale = 480 / box.width;
+  if (Math.hypot(event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2) * scale > 210) return;
+  pointer = { x: event.clientX, y: event.clientY, lastY: event.clientY, at: event.timeStamp, id: event.pointerId, scale, amount: 0, velocity: 0, dragging: false };
+  canvas.setPointerCapture(event.pointerId); lastInteraction = performance.now();
+  // On the Spot, holding a finger still on the face is push to talk; lifting it finishes.
+  if (spot) {
+    const held = pointer;
+    held.hold = setTimeout(() => { if (pointer === held && !held.dragging && !muted) { held.talking = true; void startCapture(); } }, 450);
+  }
+});
+canvas.addEventListener('pointermove', (event) => {
+  if (!pointer) { hover(event); return; }
+  if (pointer.id !== event.pointerId) return;
+  const dx = (event.clientX - pointer.x) * pointer.scale, dy = (event.clientY - pointer.y) * pointer.scale;
+  const dt = Math.max(8, event.timeStamp - pointer.at) / 1000;
+  const speed = (event.clientY - pointer.lastY) * pointer.scale / (180 * dt);
+  pointer.velocity = (pointer.velocity + clamp(speed, -8, 8)) / 2;
+  pointer.at = event.timeStamp; pointer.lastY = event.clientY;
+  if (Math.hypot(dx, dy) > 22) clearTimeout(pointer.hold);
+  if (!pointer.talking && (pointer.dragging || (dy > 14 && dy > Math.abs(dx) * 1.18))) {
+    pointer.dragging = true;
+    pointer.amount = clamp(dy / 180, 0, 1);
+    sendShell('menu-drag', { amount: pointer.amount, velocity: pointer.velocity });
+  }
+});
+function releasePointer(event, cancelled = false) {
+  if (!pointer || pointer.id !== event.pointerId) return;
+  const gesture = pointer; pointer = null;
+  clearTimeout(gesture.hold);
+  if (gesture.talking) { void finishCapture(); return; }
+  if (gesture.dragging) {
+    const velocity = event.timeStamp - gesture.at < 85 ? gesture.velocity : 0;
+    if (!cancelled && gesture.amount + Math.max(0, velocity) * .11 > .41) openQuick(true);
+    else sendShell('menu', { open: false, velocity: cancelled ? 0 : velocity });
+    return;
+  }
+  if (cancelled || Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) * gesture.scale > 22) return;
+  if (currentTurn || played || searches.size || serviceState === 'thinking') { void interrupt(); return; }
+  if (shown?.visual.action === 'qr') { useStandardFace(); return; }
+  const box = canvas.getBoundingClientRect();
+  displayExpression(null, 950, { action: 'pet', value: [(event.clientX - box.left) * 480 / box.width, (event.clientY - box.top) * 480 / box.height] });
+}
+canvas.addEventListener('pointerup', releasePointer);
+for (const event of ['pointercancel', 'lostpointercapture']) canvas.addEventListener(event, (e) => releasePointer(e, true));
+canvas.addEventListener('keydown', (event) => {
+  if (event.code === 'Space' && !event.repeat) { event.preventDefault(); void startCapture(); }
+  if (event.key === 'ArrowDown') { event.preventDefault(); openQuick(true); }
+});
+canvas.addEventListener('keyup', (event) => { if (event.code === 'Space') { event.preventDefault(); void finishCapture(); } });
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && powerOpen) openPower(false);
+  else if (event.key === 'Escape' && quickOpen) openQuick(false);
+});
+
+$('push').onclick = () => { void (capture ? finishCapture() : startCapture()); };
+$('mute').onclick = toggleMute;
+$('interrupt').onclick = () => { clearTimeout(alarmTimer); alarmTimer = null; updateFace(true); void interrupt(); };
+function changeVolume(value) { setVolume(value); displayExpression(null, 2250, { action: 'volume', value: Number($('volume').value) }); }
+$('lower-volume').onclick = () => changeVolume(Number($('volume').value) - 8);
+$('upper-volume').onclick = () => changeVolume(Number($('volume').value) + 8);
+$('volume').oninput = () => changeVolume($('volume').value);
+
+// The Spot's own buttons. The launcher changes the real volume and reports the level; the eyes show it.
+// The mute button mutes the mics (in software: the Spot has no hardware cut-off on LineageOS). Holding it opens the power menu.
+const power = $('power');
+let powerOpen = false, powerFade = false, powerTimer;
+function openPower(open) {
+  if (open && quickOpen) openQuick(false);
+  powerOpen = open; clearTimeout(powerTimer); power.inert = !open;
+  if (open) { power.hidden = false; powerFade = shellReady; }
+  // Without the shell's menu motion (it is still loading), the menu simply appears and disappears.
+  if (!shellReady) { power.hidden = !open; power.style.setProperty('--menu-progress', open ? 1 : 0); }
+  if (open) { power.querySelector('button').focus({ preventScroll: true }); powerTimer = setTimeout(() => openPower(false), 9000); }
+  sendShell('menu', { open });
+}
+power.addEventListener('click', (event) => {
+  const choice = event.target.closest('[data-power]')?.dataset.power;
+  if (!choice) return;
+  openPower(false);
+  if (choice !== 'close') native('power', choice);
+});
+onSpot('volume', ({ value, show = true }) => { if (show) changeVolume(value); else setVolume(value); });
+onSpot('key', ({ key }) => {
+  wake();
+  if (key === 'mute') { if (powerOpen) openPower(false); else toggleMute(); }
+});
+onSpot('power-menu', () => openPower(!powerOpen));
+onSpot('resume', () => { wake(); updateFace(true); });
+// Eyes-only by default on the Spot: camera requests are declined until camera privacy is turned off in quick settings.
+if (spot) { privateCamera = true; radial.querySelector('[data-quick=camera]').setAttribute('aria-pressed', 'true'); }
+$('ambient').oninput = () => {
+  $('ambient-value').value = `${$('ambient').value}%`; updateFace();
+  if (baseMode !== 'night') displayExpression(null, 2250, { action: 'brightness', value: Number($('ambient').value) });
+};
+$('suggestion').onclick = () => { $('message').value = state.settings?.allow_ai_custom_animations ? 'Invent moon and star eyes and save as moon star' : 'Show happy eyes'; $('message').focus(); };
+$('suggest-timer').onclick = () => { $('message').value = 'Set a timer for 10 seconds'; $('message').focus(); };
+let typingSent = 0;
+// The eyes look toward the text box (wherever the layout puts it) and read along as the line grows.
+// Clicking into the box draws the same glance, as if jaxels noticed you are about to say something.
+function attendTyping() {
+  const now = performance.now();
+  wake();
+  if (now - typingSent < 90) return;
+  const face = canvas.getBoundingClientRect(), box = $('message').getBoundingClientRect(), chars = $('message').value.length;
+  if (!face.width || !box.width) return;
+  const dx = box.left + box.width / 2 - (face.left + face.width / 2), dy = box.top + box.height / 2 - (face.top + face.height / 2), far = Math.hypot(dx, dy) || 1;
+  typingSent = now; sendShell('attend', { kind: 'typing', chars, dir: [dx / far, dy / far], progress: clamp(chars * 7.5 / Math.max(80, box.width - 24), 0, 1) });
+}
+$('message').addEventListener('input', () => { if ($('message').value) attendTyping(); });
+$('message').addEventListener('focus', attendTyping);
+$('message').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault(); $('message-form').requestSubmit();
+});
+$('message-form').onsubmit = (event) => {
+  event.preventDefault(); const text = $('message').value.trim(); if (!text) return;
+  if (!online) { note('Waiting for the local simulator connection.', true); return; }
+  if (state.settings?.tts.service !== 'off') void audio.init().catch((error) => log(error.message));
+  $('message').value = ''; scrollTalk(true); void submit({ text });
+};
+$('camera-accept').onclick = () => { void useCamera(true).catch((error) => note(error.message, true)); };
+$('camera-decline').onclick = () => { void useCamera(false).catch((error) => note(error.message, true)); };
+$('camera-dialog').addEventListener('cancel', () => { void useCamera(false).catch(() => {}); });
+
+setVolume(localStorage.getItem('jaxels-volume') ?? 75); updateFace(true);
+setInterval(() => updateFace(), 2000);
+const events = new EventSource(`/api/events?client=${client}`);
+events.onmessage = receive;
+events.onerror = () => {
+  online = false; stopAllVoice();
+  // On the Spot, a server that stays away hands over to the launcher's offline face, which reloads once it is back.
+  if (spot) setTimeout(() => { if (!online) location.reload(); }, 9000);
+  $('connection').dataset.online = 'false'; $('connection').lastElementChild.textContent = 'Reconnecting';
+};
+void companion.load().then(() => replayBoot(spot)).catch((error) => { note(error.message, true); handOff(); });

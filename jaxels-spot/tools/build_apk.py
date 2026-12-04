@@ -1,0 +1,218 @@
+"""Builds the jaxels launcher APK for the Echo Spot without Gradle.
+
+  py -3 -I tools/build_apk.py [--runtime DIR] [--frames DIR] [--keystore FILE] [--out DIR]
+
+Inputs:
+  launcher/          AndroidManifest.xml, java/, res/
+  version.json       versionName and versionCode (raise versionCode for every release, or the Spot ignores it)
+  ../pc-simulator/   the brain: server.mjs, lib/, public/ (packed into assets/brain.zip)
+  --runtime          Node runtime for armeabi-v7a from tools/node_runtime.py (default ../../work/spot-runtime/armeabi-v7a)
+  --frames           loading-light PNGs for assets/boot/loop (default build/bootanimation/part1 from
+                     tools/render_bootanimation.cjs; without them the launcher draws the lights itself)
+  --keystore         release key (default ../../work/spot-signing/jaxels-spot.p12, created on first build).
+                     Keep it and its password file backed up and out of the repo: the Spot only accepts updates
+                     signed with the key it was flashed with.
+
+Outputs dist/jaxels-spot.apk and dist/jaxels-spot.json (the release metadata the Spot's updater reads).
+Needs the Android SDK (platforms;android-30 and build-tools) and a JDK 17 or newer.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LAUNCHER = ROOT / 'launcher'
+BRAIN = ROOT.parent / 'pc-simulator'
+WORK = ROOT.parent.parent / 'work'
+PACKAGE = 'com.jaxels.spot'
+REPO = 'jaxels1/jaxels-spot'
+ABI = 'armeabi-v7a'
+EPOCH = (1980, 1, 1, 0, 0, 0)  # fixed timestamps: the same inputs give the same APK
+
+# The brain is whitelisted file by file so nothing personal (keys, chats, memory) can slip into a public release.
+BRAIN_FILES = ['server.mjs', 'package.json']
+BRAIN_DIRS = {'lib': ('.mjs', '.py'), 'public': ('.mjs', '.html', '.css', '.svg', '.png', '.gif', '.json', '.woff2')}
+SECRET_PATTERNS = [re.compile(rb'AIza[0-9A-Za-z_\-]{35}'), re.compile(rb'sk-[A-Za-z0-9]{20,}'),
+                   re.compile(rb'gh[pousr]_[A-Za-z0-9]{30,}'), re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----')]
+
+
+def fail(message):
+    sys.exit(f'build_apk: {message}')
+
+
+def run(*args, **kwargs):
+    result = subprocess.run([str(a) for a in args], capture_output=True, text=True, **kwargs)
+    if result.returncode:
+        fail(f'{Path(str(args[0])).name} failed:\n{result.stdout}{result.stderr}')
+    return result.stdout
+
+
+def sdk_tools():
+    sdk = Path(os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+               or Path(os.environ.get('LOCALAPPDATA', '')) / 'Android' / 'Sdk')
+    platform = sdk / 'platforms' / 'android-30' / 'android.jar'
+    if not platform.exists():
+        fail(f'Android platform 30 not found under {sdk} (set ANDROID_HOME)')
+    versions = sorted((p for p in (sdk / 'build-tools').iterdir() if p.is_dir()),
+                      key=lambda p: [int(n) if n.isdigit() else 0 for n in re.split(r'[.\-]', p.name)])
+    if not versions:
+        fail('no Android build-tools installed')
+    bt = versions[-1]
+    windows = os.name == 'nt'
+    tool = lambda name, script=False: bt / (name + ('.bat' if script and windows else '.exe' if windows else ''))
+    return {'android.jar': platform, 'aapt2': tool('aapt2'), 'd8': tool('d8', True), 'zipalign': tool('zipalign'),
+            'apksigner': tool('apksigner', True)}
+
+
+def jdk_tool(name):
+    home = os.environ.get('JAVA_HOME')
+    if not home:
+        out = subprocess.run(['java', '-XshowSettings:properties', '-version'], capture_output=True, text=True).stderr
+        match = re.search(r'java\.home = (.+)', out)
+        home = match and match.group(1).strip()
+    exe = Path(home or '') / 'bin' / (name + ('.exe' if os.name == 'nt' else ''))
+    if not exe.exists():
+        found = shutil.which(name)
+        if not found:
+            fail(f'{name} not found; install a JDK 17+ or set JAVA_HOME')
+        return Path(found)
+    return exe
+
+
+def entry(name, compress):
+    info = zipfile.ZipInfo(name, EPOCH)
+    info.compress_type = zipfile.ZIP_DEFLATED if compress else zipfile.ZIP_STORED
+    info.external_attr = 0o644 << 16
+    return info
+
+
+def pack_brain(target):
+    files = [BRAIN / f for f in BRAIN_FILES]
+    for folder, suffixes in BRAIN_DIRS.items():
+        files += sorted(p for p in (BRAIN / folder).rglob('*') if p.is_file() and p.suffix.lower() in suffixes)
+    for f in files:
+        if not f.exists():
+            fail(f'brain file missing: {f}')
+        data = f.read_bytes()
+        for pattern in SECRET_PATTERNS:
+            if pattern.search(data):
+                fail(f'{f.relative_to(BRAIN)} looks like it contains a secret; refusing to package it')
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for f in files:
+            z.writestr(entry(f.relative_to(BRAIN).as_posix(), True), f.read_bytes())
+    return len(files)
+
+
+def keystore(path):
+    password = path.with_name(path.stem + '-password.txt')
+    if path.exists():
+        if not password.exists():
+            fail(f'{password} is missing; the keystore cannot be opened without it')
+        return path, password
+    path.parent.mkdir(parents=True, exist_ok=True)
+    password.write_text(secrets.token_urlsafe(24), encoding='ascii')
+    run(jdk_tool('keytool'), '-genkeypair', '-keystore', path, '-storetype', 'PKCS12', '-alias', 'jaxels',
+        '-keyalg', 'RSA', '-keysize', '3072', '-validity', '36500', '-dname', 'CN=jaxels spot',
+        f'-storepass:file', password)
+    print(f'created release key {path}\n  back up it and {password.name}: updates must be signed with this key')
+    return path, password
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--runtime', type=Path, default=WORK / 'spot-runtime' / ABI)
+    parser.add_argument('--frames', type=Path, default=ROOT / 'build' / 'bootanimation' / 'part1')
+    parser.add_argument('--keystore', type=Path, default=Path(os.environ.get('JAXELS_KEYSTORE') or WORK / 'spot-signing' / 'jaxels-spot.p12'))
+    parser.add_argument('--out', type=Path, default=ROOT / 'dist')
+    args = parser.parse_args()
+
+    version = json.loads((ROOT / 'version.json').read_text(encoding='utf-8'))
+    code, name = int(version['versionCode']), str(version['versionName'])
+    tools = sdk_tools()
+    build = ROOT / 'build' / 'apk'
+    shutil.rmtree(build, ignore_errors=True)
+    gen, classes = build / 'gen', build / 'classes'
+    for d in (gen, classes):
+        d.mkdir(parents=True)
+
+    libs = sorted(args.runtime.glob('lib*.so'))
+    if not any(p.name == 'libjxnode.so' for p in libs):
+        fail(f'no Node runtime in {args.runtime}; run tools/node_runtime.py build first')
+    frames = sorted(args.frames.glob('*.png')) if args.frames.is_dir() else []
+
+    # Generated constants.
+    info = gen / 'com' / 'jaxels' / 'spot' / 'BuildInfo.java'
+    info.parent.mkdir(parents=True)
+    info.write_text(f'package {PACKAGE};\n\n/** Generated by tools/build_apk.py. */\nfinal class BuildInfo {{\n'
+                    f'    static final int VERSION_CODE = {code};\n    static final String VERSION_NAME = {json.dumps(name)};\n'
+                    f'    static final String REPO = {json.dumps(REPO)};\n    private BuildInfo() {{ }}\n}}\n', encoding='utf-8')
+
+    # Resources and manifest.
+    run(tools['aapt2'], 'compile', '--dir', LAUNCHER / 'res', '-o', build / 'res.zip')
+    base = build / 'base.apk'
+    run(tools['aapt2'], 'link', '-I', tools['android.jar'], '--manifest', LAUNCHER / 'AndroidManifest.xml',
+        '--java', gen, '--version-code', code, '--version-name', name, '--min-sdk-version', 30,
+        '--target-sdk-version', 30, '-o', base, build / 'res.zip')
+
+    # Java to dex.
+    sources = sorted(gen.rglob('*.java')) + sorted((LAUNCHER / 'java').rglob('*.java'))
+    run(jdk_tool('javac'), '--release', '17', '-encoding', 'UTF-8', '-Xlint:-options', '-classpath', tools['android.jar'],
+        '-d', classes, *sources)
+    jar = build / 'classes.jar'
+    with zipfile.ZipFile(jar, 'w') as z:
+        for c in sorted(classes.rglob('*.class')):
+            z.write(c, c.relative_to(classes).as_posix())
+    dex = build / 'dex'
+    dex.mkdir()
+    run(tools['d8'], '--release', '--min-api', 30, '--lib', tools['android.jar'], '--output', dex, jar)
+
+    brain = build / 'brain.zip'
+    count = pack_brain(brain)
+
+    # Assemble. resources.arsc must stay uncompressed (and aligned, by zipalign) for Android 11 to install the APK.
+    unsigned = build / 'unsigned.apk'
+    with zipfile.ZipFile(base) as src, zipfile.ZipFile(unsigned, 'w') as out:
+        for item in src.infolist():
+            data = src.read(item)
+            out.writestr(entry(item.filename, item.filename != 'resources.arsc' and item.compress_type != zipfile.ZIP_STORED), data)
+        out.writestr(entry('classes.dex', True), (dex / 'classes.dex').read_bytes())
+        out.writestr(entry('assets/brain.zip', False), brain.read_bytes())
+        for f in frames:
+            out.writestr(entry(f'assets/boot/loop/{f.name}', False), f.read_bytes())
+        notices = args.runtime / 'THIRD_PARTY_NOTICES.txt'
+        if not notices.exists():
+            fail(f'{notices} is missing; rebuild the runtime with tools/node_runtime.py build')
+        out.writestr(entry('assets/THIRD_PARTY_NOTICES.txt', True), notices.read_bytes())
+        for lib in libs:
+            out.writestr(entry(f'lib/{ABI}/{lib.name}', True), lib.read_bytes())
+    aligned = build / 'aligned.apk'
+    run(tools['zipalign'], '-p', '-f', '4', unsigned, aligned)
+
+    ks, password = keystore(args.keystore)
+    args.out.mkdir(parents=True, exist_ok=True)
+    apk = args.out / 'jaxels-spot.apk'
+    run(tools['apksigner'], 'sign', '--ks', ks, '--ks-key-alias', 'jaxels', '--ks-pass', f'file:{password}',
+        '--min-sdk-version', 30, '--v4-signing-enabled', 'false', '--out', apk, aligned)
+    certs = run(tools['apksigner'], 'verify', '--verbose', '--print-certs', apk)
+    run(tools['zipalign'], '-c', '-p', '4', apk)
+    cert = re.search(r'certificate SHA-256 digest: ([0-9a-f]+)', certs)
+
+    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+    meta = {'versionCode': code, 'versionName': name, 'apk': apk.name, 'sha256': digest, 'size': apk.stat().st_size,
+            'certificateSha256': cert.group(1) if cert else None}
+    (args.out / 'jaxels-spot.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
+    print(f'jaxels-spot {name} ({code}): {apk} {apk.stat().st_size / 1e6:.1f} MB')
+    print(f'  brain files {count}, native libs {len(libs)}, loading frames {len(frames)}')
+    print(f'  sha256 {digest}')
+
+
+if __name__ == '__main__':
+    main()

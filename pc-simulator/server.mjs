@@ -1,0 +1,413 @@
+import { createServer } from 'node:http';
+import { createReadStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { homedir, networkInterfaces } from 'node:os';
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { openStore, string } from './lib/state.mjs';
+import { complete, getProvider, listModels, parseArguments } from './lib/providers.mjs';
+import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, performancePrompt, searchPrompt, stallLine, toolsFor } from './lib/tools.mjs';
+import { cueFilter, parseCue } from './public/performance.mjs';
+import { builtins } from './public/eye-dsl.mjs';
+import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
+import { openVosk, speech, transcribe } from './lib/media.mjs';
+import { openRealtime } from './lib/realtime.mjs';
+
+const port = Number(process.env.JAXELS_PORT || 8080);
+const directory = process.env.JAXELS_DATA_DIR || resolve(homedir(), '.jaxels-pc');
+// By default only this machine can open jaxels. With JAXELS_HOST=0.0.0.0 (the Echo Spot's launcher sets it), browsers on
+// the same Wi-Fi can open the settings page after pairing: the Spot shows a QR code and a 6-digit code, /pair checks the
+// code and gives that browser the jaxels_spot cookie, and every request from another machine must carry it.
+const bindHost = process.env.JAXELS_HOST || '127.0.0.1';
+const lan = !['127.0.0.1', 'localhost', '::1'].includes(bindHost);
+const spotToken = lan ? pairingCode() : '';
+function pairingCode() {
+  if (process.env.JAXELS_SPOT_TOKEN) return process.env.JAXELS_SPOT_TOKEN;
+  const file = resolve(directory, 'spot-token');
+  try { const saved = readFileSync(file, 'utf8').trim(); if (/^[\w-]{24,}$/.test(saved)) return saved; } catch {}
+  mkdirSync(directory, { recursive: true });
+  const code = randomBytes(24).toString('base64url');
+  writeFileSync(file, code, { mode: 0o600 });
+  return code;
+}
+let pairing = null; // { code, expires, attempts } while the Spot's browser panel offers a code
+function lanAddress() {
+  const all = Object.entries(networkInterfaces()).flatMap(([name, items]) => (items || []).map((item) => ({ name, ...item })))
+    .filter((item) => item.family === 'IPv4' && !item.internal);
+  // Wi-Fi first (wlan0 on the Spot, "Wi-Fi" on Windows), then wired; virtual adapters (Hyper-V, WSL, VPNs) last.
+  const real = all.filter((item) => !/vethernet|virtual|vmware|vbox|docker|wsl|hyper-v|tailscale|zerotier|bluetooth/i.test(item.name));
+  return (real.find((item) => /^(wlan|wi-?fi|wireless)/i.test(item.name)) || real.find((item) => /^(eth|en)/i.test(item.name))
+    || real[0] || all[0])?.address || '';
+}
+const loopback = (address = '') => address === '::1' || address === '127.0.0.1' || address === '::ffff:127.0.0.1';
+function paired(request) {
+  if (loopback(request.socket.remoteAddress)) return true;
+  if (!spotToken) return false;
+  const cookie = /(?:^|;\s*)jaxels_spot=([^;]+)/.exec(request.headers.cookie || '')?.[1] || '';
+  const given = Buffer.from(cookie), wanted = Buffer.from(spotToken);
+  return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
+const basePath = resolve(publicDir);
+const store = openStore(directory);
+const sessions = new Map();
+const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.png': 'image/png', '.svg': 'image/svg+xml', '.gif': 'image/gif', '.ico': 'image/x-icon' };
+const headers = {
+  'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+  'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(self), microphone=(self), speaker-selection=(self)',
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+};
+const json = (response, status, value) => { response.writeHead(status, { ...headers, 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
+const message = (error) => {
+  let value = String(error?.message || 'Unexpected error.').slice(0, 400);
+  const secrets = [...Object.values(store.config.providers).map((p) => p.key), store.config.stt.key, store.config.tts.key, store.config.search.key,
+    store.config.home.key, ...store.config.webhooks.map((hook) => hook.key)].filter(Boolean);
+  for (const secret of secrets) value = value.replaceAll(secret, '[key]');
+  return value;
+};
+
+async function bytes(request, limit = 4_000_000) {
+  const chunks = []; let count = 0;
+  for await (const chunk of request) {
+    count += chunk.length;
+    if (count > limit) throw new Error('Request exceeds the size limit.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+async function body(request) {
+  if (!request.headers['content-type']?.startsWith('application/json')) throw new Error('Expected JSON.');
+  return JSON.parse((await bytes(request)).toString() || '{}');
+}
+
+function send(session, type, data = {}) {
+  if (session.response.destroyed || session.response.writableEnded) return;
+  if (session.response.writableLength > 1_800_000) return session.response.destroy();
+  if (type === 'error') data = { ...data, message: message(new Error(data.message)) };
+  session.response.write(`data: ${JSON.stringify({ type, ...data })}\n\n`);
+}
+
+function clean(session) {
+  session.turn?.abort(); session.realtime?.close(); session.wake?.close();
+  session.camera?.abort();
+}
+
+function cameraRequest(session, question, signal) {
+  session.camera?.abort();
+  return new Promise((resolve, reject) => {
+    const id = crypto.randomUUID();
+    const finish = () => { clearTimeout(timeout); signal?.removeEventListener('abort', abort); session.camera = null; };
+    const abort = () => { finish(); reject(new Error('Camera request cancelled.')); };
+    const timeout = setTimeout(abort, 30_000);
+    signal?.addEventListener('abort', abort, { once: true });
+    session.camera = { id, abort, resolve(image) { finish(); resolve(image); } };
+    send(session, 'camera', { id, question });
+  });
+}
+
+const CUE_INTENSITY = .7;
+const CUE_PATTERN = /[[[^]]{0,48}]]/g;
+
+function sentenceQueue(deliver) {
+  let pending = '';
+  return {
+    append(text) {
+      pending += text;
+      while (pending.length) {
+        const match = /[.!?…](?:\s|$)|[;:]\s/.exec(pending);
+        const boundary = match ? match.index + 1 : pending.length >= 145 ? pending.lastIndexOf(' ', 125) : -1;
+        if (boundary < 0) break;
+        const sentence = pending.slice(0, boundary).trim(); pending = pending.slice(boundary).trimStart();
+        if (sentence) deliver(sentence);
+      }
+    },
+    finish() { if (pending.trim()) deliver(pending.trim()); pending = ''; },
+  };
+}
+
+async function turn(session, input) {
+  session.turn?.abort();
+  const aborter = new AbortController(); session.turn = aborter;
+  const signal = aborter.signal, turnId = string(input.turn, 60) || crypto.randomUUID();
+  const config = store.config, started = performance.now();
+  let hasSearchAnswer = false;
+  const emit = (type, data = {}) => {
+    if (signal.aborted) return;
+    send(session, type, { ...data, turn: turnId });
+    if (type === 'search_result') { hasSearchAnswer = true; pipeline.append(data.answer); }
+  };
+  const metric = (label) => emit('metric', { label, ms: Math.round(performance.now() - started) });
+  const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal);
+  let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true;
+  const voiced = input.speak !== false && config.tts.service !== 'off';
+  const pipeline = sentenceQueue((sentence) => {
+    if (!voiced) return;
+    // Cues ride inside their sentence so the face acts them as the words are heard; the voice never reads them.
+    const spoken = sentence.replace(CUE_PATTERN, ' ').replace(/s+/g, ' ').trim();
+    if (!spoken) { playQueue = playQueue.then(() => { if (!signal.aborted) emit('speak', { text: sentence }); }); return; }
+    const synthesis = speech(config, spoken, signal).then((audio) => ({ audio }), (error) => ({ error }));
+    playQueue = playQueue.then(async () => {
+      const result = await synthesis;
+      if (signal.aborted) return;
+      if (result.error) return emit('log', { text: `Speech · ${message(result.error)}` });
+      if (!heard) { heard = true; metric('First speech queued'); }
+      if (result.audio) emit('audio', { ...result.audio, text: sentence }); else emit('speak', { text: sentence });
+    });
+  });
+  // Cues such as [[curious]] are stripped from the words and sent to the face in stream order.
+  const cues = cueFilter((value) => {
+    if (firstToken) { firstToken = false; metric('First text'); }
+    emit('delta', { text: value }); pipeline.append(value);
+  }, (raw) => {
+    if (voiced) { pipeline.append(`[[${raw}]]`); return; }
+    const cue = parseCue(raw);
+    if (!cue) return emit('log', { text: `Ignored eye cue · ${raw.slice(0, 48)}` });
+    if (cue.expression) {
+      // A feeling while talking is a tint, not a mask: cues default to 70% unless the model gives an intensity.
+      const spec = tuneExpression(builtins[cue.expression], { intensity: cue.intensity ?? CUE_INTENSITY });
+      return emit('expression', { name: cue.expression, spec, tuned: true, agent: true, cue: true });
+    }
+    emit('gesture', { ...normalizeGesture(cue), agent: true, cue: true });
+  });
+  const delta = (value) => { if (value && !signal.aborted) cues.push(value); };
+
+  try {
+    if (input.audio) {
+      emit('state', { state: 'listening' });
+      text = string(await transcribe(config, input.audio, signal), 4000);
+      metric('Transcription');
+    }
+    if (!text) throw new Error('No words were recognized. Try speaking closer to the microphone.');
+    if (signal.aborted) return;
+    emit('transcript', { text, side: 'user' }); emit('state', { state: 'thinking' });
+    const provider = getProvider(config);
+    if (provider.name === 'demo') delta(await demoAnswer(text, tool, delta));
+    else {
+      const signature = `${provider.name}:${provider.model}:${provider.api || ''}`;
+      if (session.historyKey !== signature) { session.history = []; session.historyKey = signature; }
+      const history = [...session.history, { role: 'user', text }];
+      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. Local date and time: ${new Date().toString()}.`;
+      for (let step = 0; step < 5 && !signal.aborted; step++) {
+        const result = await complete(provider, history, system, toolsFor(config), delta, signal);
+        history.push(result);
+        if (result.calls.length === 0) {
+          if (!result.text && firstToken) throw new Error('The selected model returned no usable text.');
+          break;
+        }
+        // Models often call a tool without a word first. jaxels still hesitates out loud before slow work.
+        if (firstToken) delta(stallLine(result.calls.map((call) => call.name)));
+        const results = await Promise.all(result.calls.slice(0, 12).map(async (call) => ({ role: 'tool', id: call.id,
+          name: call.name, providerId: call.providerId, result: await tool(call.name, parseArguments(call.args)) })));
+        if (hasSearchAnswer) {
+          history.splice(-1, 1, { role: 'assistant', text: 'A sourced Google Search answer was displayed.' });
+          break;
+        }
+        history.push(...results);
+        if (step === 4) delta('I reached the tool limit for this turn.');
+      }
+      if (!signal.aborted) {
+        const start = Math.max(0, history.length - 35);
+        const nextUser = history.findIndex((item, index) => index >= start && item.role === 'user');
+        session.history = history.slice(nextUser < 0 ? 0 : nextUser);
+      }
+    }
+    cues.finish(); pipeline.finish(); await playQueue;
+    metric('Turn complete'); emit('done', {});
+  } catch (error) { emit('error', { message: message(error) }); }
+  finally { if (session.turn === aborter) session.turn = null; }
+}
+
+function sessionFrom(url) {
+  const session = sessions.get(url.searchParams.get('client'));
+  if (!session) throw new Error('The simulator connection closed. Reload the page.');
+  return session;
+}
+
+const PAIR_PAGE = (error) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pair with jaxels</title><style>body{margin:0;min-height:100svh;display:grid;place-items:center;background:#101519;color:#eaf2f3;font:17px/1.5 system-ui,sans-serif}
+main{width:min(88vw,360px)}h1{font-size:1.4rem;margin:0 0 6px}p{color:#a6bac2;margin:0 0 18px}label{display:block;margin-bottom:6px}
+input{box-sizing:border-box;width:100%;font:600 1.6rem/1 ui-monospace,monospace;letter-spacing:.3em;text-align:center;padding:12px;border-radius:10px;border:1px solid #35444d;background:#171e24;color:#eaf2f3}
+button{margin-top:14px;width:100%;padding:12px;border:0;border-radius:10px;background:#9eeefa;color:#10232c;font-weight:700;font-size:1rem}
+.error{color:#ffb7a9;margin-top:12px}</style></head><body><main><h1>Pair with jaxels</h1>
+<p>On the Spot, swipe down for quick settings and open the browser panel. Enter the 6-digit code shown under the QR code.</p>
+<form method="get" action="/pair"><label for="code">Pairing code</label><input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus>
+<button type="submit">Pair this browser</button></form>${error ? `<p class="error" role="alert">${error}</p>` : ''}</main></body></html>`;
+
+function pairPage(request, response, url) {
+  const code = (url.searchParams.get('code') || '').replace(/\D/g, '');
+  let error = '';
+  if (paired(request)) { response.writeHead(303, { ...headers, Location: '/' }); return response.end(); }
+  if (code) {
+    const live = pairing && Date.now() < pairing.expires;
+    if (live && code.length === 6 && timingSafeEqual(Buffer.from(code), Buffer.from(pairing.code))) {
+      response.writeHead(303, { ...headers, Location: '/', 'Set-Cookie': `jaxels_spot=${spotToken}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax` });
+      return response.end();
+    }
+    // Five wrong tries end the code, so it cannot be guessed; the Spot shows a fresh one next time.
+    if (live && ++pairing.attempts >= 5) pairing = null;
+    error = pairing && Date.now() < pairing.expires ? 'That code did not match. Check the code on the Spot.' : 'That code has expired. Open the browser panel on the Spot again for a new one.';
+  }
+  response.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8',
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" });
+  response.end(PAIR_PAGE(error));
+}
+
+async function api(request, response, url) {
+  const action = `${request.method} ${url.pathname}`;
+  // The Spot's browser panel: only the Spot itself (this machine) may create or end a pairing code.
+  if (action === 'POST /api/pairing/start' || action === 'POST /api/pairing/stop') {
+    if (!lan || !loopback(request.socket.remoteAddress)) return json(response, 403, { error: 'Pairing is only available on the Spot.' });
+    if (action.endsWith('stop')) { pairing = null; return json(response, 200, {}); }
+    pairing = { code: String(randomInt(0, 1_000_000)).padStart(6, '0'), expires: Date.now() + 10 * 60_000, attempts: 0 };
+    const address = lanAddress();
+    return json(response, 200, { code: pairing.code, address, port, url: address ? `http://${address}:${port}/pair?code=${pairing.code}` : '' });
+  }
+  if (action === 'GET /api/events') {
+    const id = url.searchParams.get('client');
+    if (!/^[0-9a-f-]{36}$/i.test(id || '') || sessions.size >= 12 && !sessions.has(id)) return json(response, 400, { error: 'Too many or invalid sessions.' });
+    const previous = sessions.get(id);
+    if (previous) previous.response.end();
+    response.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    const session = { response, history: [] };
+    sessions.set(id, session); send(session, 'connected');
+    response.on('close', () => { clean(session); if (sessions.get(id) === session) sessions.delete(id); });
+    return;
+  }
+  if (action === 'GET /api/state') return json(response, 200, { settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound() });
+  if (action === 'GET /api/alarm-sound') {
+    const sound = store.sound();
+    if (!sound) return json(response, 404, { error: 'No custom alarm sound.' });
+    response.writeHead(200, { ...headers, 'Content-Type': sound.mime, 'Content-Length': sound.data.length });
+    return response.end(Buffer.from(sound.data));
+  }
+  if (action === 'GET /api/models') return json(response, 200, { models: await listModels(getProvider(store.config, url.searchParams.get('provider') || store.config.provider)) });
+  if (action === 'POST /api/settings') {
+    const previousCreative = store.config.allow_ai_custom_animations;
+    const settings = store.save(await body(request));
+    for (const current of sessions.values()) {
+      clean(current); current.realtime = null; current.wake = null;
+      if (previousCreative !== settings.allow_ai_custom_animations) current.history = [];
+    }
+    return json(response, 200, { settings });
+  }
+  if (action === 'POST /api/audio') {
+    const session = sessionFrom(url);
+    const data = await bytes(request, 48_000);
+    if (data.length % 2) throw new Error('Audio must be mono PCM16.');
+    if (url.searchParams.get('target') === 'wake') session.wake?.send(data);
+    else session.realtime?.push(data);
+    return json(response, 200, {});
+  }
+  if (request.method !== 'POST') return json(response, 404, { error: 'Unknown API endpoint.' });
+  const input = await body(request);
+  if (action === 'POST /api/expression') return json(response, 200, input.remove ? { removed: store.removeExpression(input.name) } : store.saveExpression(input.name, input.spec));
+  if (action === 'POST /api/memory') return json(response, 200, input.remove ? { removed: store.forget(input.name) } : store.remember(input.name, input.value));
+  if (action === 'POST /api/alarm-sound') {
+    if (input.remove) store.removeSound();
+    else store.saveSound(string(input.mime, 32), Buffer.from(string(input.data, 2_670_000), 'base64'));
+    return json(response, 200, { saved: store.hasSound() });
+  }
+  if (action === 'POST /api/alarm') {
+    const due = input.seconds ? Date.now() + Number(input.seconds) * 1000 : Number(input.due);
+    return json(response, 200, input.remove ? { removed: store.removeAlarm(input.id) } : store.schedule(input.kind, input.label, due));
+  }
+  const session = sessionFrom(url);
+  const emit = (type, data) => send(session, type, data);
+  if (action === 'POST /api/turn') { void turn(session, input); return json(response, 202, {}); }
+  if (action === 'POST /api/interrupt') {
+    session.turn?.abort(); session.realtime?.interrupt(Number(input.playedMs) || 0); session.camera?.abort();
+    return json(response, 200, {});
+  }
+  if (action === 'POST /api/realtime/start') {
+    if (session.realtime && !session.realtime.closed) return json(response, 200, {});
+    const execute = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig));
+    const config = store.config;
+    const opening = session.realtimeOpening ??= openRealtime(config, toolsFor(config), execute, emit, input.handsFree === true);
+    try {
+      const realtime = await opening;
+      if (config !== store.config) { realtime.close(); return json(response, 409, { error: 'Settings changed. Start realtime listening again.' }); }
+      session.realtime = realtime;
+    } finally { if (session.realtimeOpening === opening) session.realtimeOpening = null; }
+    if (session.response.destroyed) session.realtime.close();
+    return json(response, 200, {});
+  }
+  if (action === 'POST /api/realtime/commit') { session.realtime?.commit(); return json(response, 200, {}); }
+  if (action === 'POST /api/realtime/stop') { session.realtime?.close(); session.realtime = null; return json(response, 200, {}); }
+  if (action === 'POST /api/wake/start') {
+    session.wake?.close();
+    session.wake = openVosk(store.config, { message(event) { if (event.ready) emit('wake_status', { enabled: true }); if (event.wake) emit('wake', {}); },
+      error(error) { emit('error', { message: error.message }); emit('wake_status', { enabled: false }); } }, true);
+    return json(response, 200, {});
+  }
+  if (action === 'POST /api/wake/stop') { session.wake?.close(); session.wake = null; return json(response, 200, {}); }
+  if (action === 'POST /api/camera') {
+    if (!session.camera || session.camera.id !== input.id) throw new Error('No matching camera request is open.');
+    if (input.decline) session.camera.abort();
+    else if (input.mime !== 'image/jpeg' || !/^[a-z0-9+/=]{20,820000}$/i.test(input.data || '')) throw new Error('Invalid camera frame.');
+    else session.camera.resolve({ mime: input.mime, data: input.data });
+    return json(response, 200, {});
+  }
+  if (action === 'POST /api/tool') {
+    const execute = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig));
+    return json(response, 200, await execute(string(input.name, 80), parseArguments(input.args)));
+  }
+  return json(response, 404, { error: 'Unknown API endpoint.' });
+}
+
+const server = createServer(async (request, response) => {
+  try {
+    const remote = !loopback(request.socket.remoteAddress), path = (request.url || '').split('?')[0];
+    if (remote && lan && path === '/pair' && request.method === 'GET') return pairPage(request, response, new URL(request.url, 'http://jaxels.invalid'));
+    if (!paired(request)) {
+      // A browser that has not paired yet is sent to the code page; anything else is refused.
+      if (remote && lan && request.method === 'GET' && !path.startsWith('/api/')) { response.writeHead(303, { ...headers, Location: '/pair' }); return response.end(); }
+      return json(response, 403, { error: 'Pair this browser with the Spot first.' });
+    }
+    const host = request.headers.host;
+    const hosts = [`localhost:${port}`, `127.0.0.1:${port}`];
+    // A paired browser on the Wi-Fi uses the Spot's address. A rebinding page under another name never has the cookie.
+    if (remote && /^(?:\d{1,3}\.){3}\d{1,3}:\d+$|^[a-z0-9-]+\.local:\d+$/i.test(host || '') && host.endsWith(`:${port}`)) hosts.push(host);
+    const origin = request.headers.origin;
+    if (!hosts.includes(host) || origin && !hosts.some((allowed) => origin === `http://${allowed}`) || request.headers['sec-fetch-site'] === 'cross-site') {
+      return json(response, 403, { error: 'Open the simulator through its local address.' });
+    }
+    const url = new URL(request.url, `http://${host}`);
+    if (url.pathname.startsWith('/api/')) return await api(request, response, url);
+    if (!['GET', 'HEAD'].includes(request.method)) return json(response, 405, { error: 'Method not allowed.' });
+    const pathname = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
+    const file = resolve(basePath, `.${pathname}`);
+    if (!file.startsWith(basePath + sep) || !types[extname(file)]) return json(response, 404, { error: 'File not found.' });
+    const info = await stat(file).catch(() => null);
+    if (!info?.isFile()) return json(response, 404, { error: 'File not found.' });
+    const pageHeaders = pathname === '/shell.html' ? { ...headers, 'X-Frame-Options': 'SAMEORIGIN',
+      'Content-Security-Policy': headers['Content-Security-Policy'].replace("frame-ancestors 'none'", "frame-ancestors 'self'") } : headers;
+    response.writeHead(200, { ...pageHeaders, 'Content-Type': types[extname(file)], 'Content-Length': info.size });
+    if (request.method === 'HEAD') response.end(); else createReadStream(file).pipe(response);
+  } catch (error) {
+    if (!response.headersSent) json(response, 400, { error: message(error) });
+    else response.end();
+  }
+});
+
+const timers = setInterval(() => {
+  if (!sessions.size) return;
+  for (const alarm of store.takeDue(Date.now())) for (const s of sessions.values()) send(s, 'alarm', { alarm });
+}, 500);
+const keepAlive = setInterval(() => { for (const s of sessions.values()) send(s, 'heartbeat'); }, 17000);
+server.listen(port, bindHost, () => {
+  console.log(`jaxels running at http://localhost:${port}\nData directory: ${directory}\nPress Ctrl+C to stop.`);
+  if (!lan) return;
+  const addresses = Object.values(networkInterfaces()).flat().filter((item) => item?.family === 'IPv4' && !item.internal).map((item) => item.address);
+  console.log(`Network access is on: http://${addresses[0] || 'this-address'}:${port}/ (pairing required).`);
+  console.log('Browsers on this network can open jaxels after pairing with the code from the browser panel.');
+});
+server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Stop the old simulator or set JAXELS_PORT.` : error.message); process.exit(1); });
+for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => {
+  clearInterval(timers); clearInterval(keepAlive);
+  for (const session of sessions.values()) { clean(session); session.response.end(); }
+  server.close(() => { store.close(); process.exit(0); });
+  setTimeout(() => process.exit(0), 1500).unref();
+});

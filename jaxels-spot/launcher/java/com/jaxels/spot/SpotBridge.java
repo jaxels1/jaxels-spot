@@ -1,0 +1,101 @@
+package com.jaxels.spot;
+
+import android.content.Intent;
+import android.media.AudioManager;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.util.Log;
+import android.webkit.JavascriptInterface;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * `window.JaxelsSpot` in the page. Only the Spot's own page (localhost) is ever loaded, so these calls stay local.
+ * Methods run on a WebView binder thread; anything touching views goes through HomeActivity, which posts to the UI thread.
+ */
+final class SpotBridge {
+    private final HomeActivity home;
+    private final TextToSpeech tts;
+    private volatile boolean ttsReady;
+
+    SpotBridge(HomeActivity home) {
+        this.home = home;
+        tts = new TextToSpeech(home, (status) -> ttsReady = status == TextToSpeech.SUCCESS);
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) { speech(id, "start", -1, null); }
+            @Override public void onDone(String id) { speech(id, "end", -1, null); }
+            @Override public void onError(String id) { speech(id, "error", -1, "synthesis-failed"); }
+            @Override public void onError(String id, int code) { speech(id, "error", -1, "synthesis-failed-" + code); }
+            @Override public void onStop(String id, boolean interrupted) { speech(id, "end", -1, null); }
+            // Each word as the engine starts it, so the eyes react on the word being spoken.
+            @Override public void onRangeStart(String id, int start, int end, int frame) { speech(id, "boundary", start, null); }
+        });
+    }
+
+    private void speech(String id, String event, int charIndex, String error) {
+        try {
+            JSONObject data = new JSONObject().put("id", id).put("event", event);
+            if (charIndex >= 0) data.put("charIndex", charIndex);
+            if (error != null) data.put("error", error);
+            home.send("tts", data);
+        } catch (JSONException ignored) { }
+    }
+
+    @JavascriptInterface public boolean ttsReady() { return ttsReady; }
+
+    @JavascriptInterface
+    public void speak(String id, String text, double rate, double pitch, double volume) {
+        if (!ttsReady) { speech(id, "error", -1, "synthesis-unavailable"); return; }
+        tts.setSpeechRate((float) Math.max(.3, Math.min(3, rate)));
+        tts.setPitch((float) Math.max(.3, Math.min(2.5, pitch)));
+        Bundle params = new Bundle();
+        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, (float) Math.max(0, Math.min(1, volume)));
+        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+        if (tts.speak(text, TextToSpeech.QUEUE_ADD, params, id) != TextToSpeech.SUCCESS) speech(id, "error", -1, "synthesis-failed");
+    }
+
+    @JavascriptInterface public void stopSpeaking() { tts.stop(); }
+
+    /** "wifi" opens Android's Wi-Fi screen; anything else opens Android settings. Home always returns to jaxels. */
+    @JavascriptInterface public void openSettings(String kind) { home.openSettings(kind); }
+
+    @JavascriptInterface public void pageReady() { home.pageReady(); }
+
+    @JavascriptInterface public double loadingPhase() { return home.loadingPhase(); }
+
+    /** The power menu drawn in the eyes: sleep (backlight off, still listening), restart or off. */
+    @JavascriptInterface
+    public void power(String action) {
+        Log.i(HomeActivity.TAG, "power " + action);
+        if ("sleep".equals(action)) { home.sleep(); return; }
+        PowerManager power = home.getSystemService(PowerManager.class);
+        if ("restart".equals(action)) { power.reboot(null); return; }
+        if ("off".equals(action)) {
+            try {
+                Intent off = new Intent("com.android.internal.intent.action.REQUEST_SHUTDOWN");
+                off.putExtra("android.intent.extra.KEY_CONFIRM", false);
+                off.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                home.startActivity(off);
+            } catch (Exception e) {
+                try { PowerManager.class.getMethod("shutdown", boolean.class, String.class, boolean.class).invoke(power, false, "jaxels", false); }
+                catch (Exception again) { Log.e(HomeActivity.TAG, "power off", again); }
+            }
+        }
+    }
+
+    /** Version and update state for the settings page. */
+    @JavascriptInterface
+    public String info() {
+        try {
+            return new JSONObject().put("version", BuildInfo.VERSION_NAME).put("versionCode", BuildInfo.VERSION_CODE)
+                .put("repo", BuildInfo.REPO).put("update", Updater.status(home)).toString();
+        } catch (JSONException e) { return "{}"; }
+    }
+
+    @JavascriptInterface public void checkForUpdates() { Updater.checkNow(home); }
+
+    void close() { tts.stop(); tts.shutdown(); }
+}
