@@ -8,7 +8,10 @@ data-capable micro-USB cable, and follow the unlock thread exactly. Amazon's Ale
 
 ## What you need
 
-- The Spot, its power adapter, a micro-USB data cable (the port is on the back)
+- The Spot, its power adapter, a micro-USB data cable
+- A plastic pry tool or guitar pick: the Spot's micro-USB port is hidden on the back, between the power and audio
+  jacks, under a small plastic cover held on by adhesive. Unplug the power and pry the cover off at a corner (warming
+  it with a hair dryer helps); the Spot works fine without it. Go gently with metal blades: they slip.
 - A PC with [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) (adb, fastboot)
 - From this repo's latest release: `jaxels-spot-flash-<version>.zip` (and keep `jaxels-spot-uninstall.zip`)
 
@@ -22,7 +25,9 @@ It uses R0rt1z2's [amonet](https://github.com/R0rt1z2/amonet/tree/mt8163-rook) e
 - Let Fire OS update itself before you start. The unlock is known to work on 5.5.6.9, 5.5.5.2 and 5.5.3.4. It has been
   reported to fail on the original 2017 factory firmware (fastboot `lk_build_desc` starting `9e8e596-20171115`).
 - Fastboot mode: unplug the power, hold Vol+, Mute and Vol− together, and plug the power back in until
-  `=> FASTBOOT mode...` shows. Then run `fastbrick.bat`, type `YES`, and don't interrupt it. It restarts into TWRP.
+  `=> FASTBOOT mode...` shows. Check the firmware first with `fastboot getvar lk_build_desc`. Then run
+  `fastbrick.bat` (in the zip's `amonet` folder), type `YES`, and don't interrupt it. It restarts into TWRP; on its
+  first start, choose **Allow Modifications**.
 - After the unlock, holding **Vol+** while plugging in the power starts TWRP, and **Vol−** starts the unlocked fastboot.
 
 ## 2. Flash LineageOS 18.1
@@ -40,7 +45,8 @@ written: `lineage-18.1-20251108-UNOFFICIAL-rook.zip`, SHA-256
 
 ## 3. Flash jaxels
 
-Still in TWRP, **Install** `jaxels-spot-flash-<version>.zip`. It adds to LineageOS:
+Still in TWRP, **Install** `jaxels-spot-flash-<version>.zip` (0.1.2 or newer: the 0.1.1 zip installs nothing).
+It adds to LineageOS:
 
 - the jaxels launcher as a privileged system app (it runs the jaxels brain on the Spot itself),
 - the jaxels boot animation,
@@ -61,9 +67,14 @@ night mode toggles, sliders for brightness and volume, Settings (the QR for your
 2. Quick settings > **Settings** shows a QR code, the Spot's address and a pairing code. Scan it with your
    phone (same Wi-Fi): the phone is paired and opens jaxels' full settings page (Gemini key and the rest). Only paired
    browsers can open it; a PC browser can pair too by opening the address and typing the code.
-3. Optional, from the PC (USB debugging on: Android Settings > About > tap Build number 7 times > System > Developer
-   options > USB debugging), run the checks. They make jaxels the home app if Android did not, grant the microphone
-   and camera, and report the brain, Wi-Fi address and buttons:
+3. Talking: hold the eyes, speak, let go. LineageOS has no speech recognizer and no text-to-speech engine, so on the
+   Spot jaxels uses Gemini for both with the key from step 2 (Voice > *Browser speech* and *System voice* switch to
+   Gemini automatically). For a voice that stays on your network, run a Piper server on another machine and choose
+   Voice > Speech output > *LAN Piper*.
+4. Set the time zone in Android's Settings > System > Date & time (LineageOS starts in GMT); jaxels follows it.
+5. From the PC (USB debugging on: Android Settings > About > tap Build number 7 times > System > Developer
+   options > USB debugging), run the checks. They make jaxels the home app (needed if LineageOS's launcher was
+   picked first), grant the microphone and camera, and report the brain, Wi-Fi address and buttons:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File installer\setup.ps1 -Buttons
@@ -71,7 +82,8 @@ night mode toggles, sliders for brightness and volume, Settings (the QR for your
 
 ## Updates
 
-The Spot checks the latest GitHub release every 6 hours (and soon after each boot). A newer version is downloaded,
+The Spot checks the latest GitHub release every 6 hours, a few minutes after each boot, and when you hold mute and
+choose **Check for updates**. A newer version is downloaded,
 checked (checksum, same signing key, no new permissions) and installed silently, then jaxels restarts. No reflashing.
 A release that needs a new system permission says so and needs the new flash zip once.
 
@@ -82,7 +94,6 @@ Reflashing LineageOS (step 2) also removes jaxels.
 
 ## Known limits
 
-- LineageOS starts in GMT: set the time zone in Android's Date & time settings.
 - With the v2.0.0 unlock, power off is reported to restart instead; unplug the power to turn the Spot off.
 - The camera is not available in LineageOS v0.3, and Bluetooth is unreliable.
 - If the speaker is silent, run `setup.ps1` with Rooted debugging on and report the `Ext_Speaker_Amp_Switch` value.
