@@ -121,7 +121,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   $('home-server-use').addEventListener('change', async () => {
     try {
       await save({ homeServer: { use: value('home-server-use') } });
-      const said = { auto: 'Auto: the cloud, with the home server as backup.', local: 'Local: every turn uses the home server.', cloud: 'Cloud: the home server is not used.' };
+      const said = { auto: 'Auto: the cloud thinks, the home server speaks and is the backup.', local: 'Local: every turn uses the home server.', cloud: 'Cloud: the home server is not used.' };
       note(said[value('home-server-use')], false, 'home-server-result');
     } catch (error) { note(error.message, true, 'home-server-result'); }
   });

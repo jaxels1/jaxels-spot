@@ -260,11 +260,15 @@ async function turn(session, input) {
       // instructions and tools). The time changes every turn, so for Ollama it rides with the question, after the
       // instructions and tool list, which then stay the same and are not read again: answers in seconds. It comes as a
       // note of its own before the question (small models copy it into their answers when it is part of the question).
-      const clock = `Local date and time: ${new Date().toString()}.`, local = provider.name === 'ollama';
+      // Written the way it is said ("Saturday, December 5, 2026 at 2:33 PM PST"): small models read it out as given.
+      const clock = `Local date and time: ${spokenTime()}.`, local = provider.name === 'ollama';
       const question = direct
         ? { role: 'user', text: 'Answer what I say in this recording.', audio: { mime: 'audio/wav', data: recording } }
         : { role: 'user', text };
-      const timeNote = local ? { role: 'user', text: `(${clock} Not a question: no reply needed.)` } : null;
+      // Small home models search the web for nearly everything (a search adds seconds), even when told not to. The note
+      // says so for the one question it comes with, which a small model heeds, unlike a rule in its instructions.
+      const searchHint = local && !mayNeedSearch(text) ? ' The next question needs no web search: answer it from your own knowledge.' : '';
+      const timeNote = local ? { role: 'user', text: `(${clock} Not a question: no reply needed.${searchHint})` } : null;
       const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
       const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
@@ -319,6 +323,17 @@ async function turn(session, input) {
   } catch (error) { emit('error', { message: message(error) }); }
   finally { if (session.turn === aborter) session.turn = null; }
 }
+
+function spokenTime(date = new Date()) {
+  try {
+    return new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
+      hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(date);
+  } catch { return date.toString(); }
+}
+
+// Questions that may need the web: news and other things that change, or asking to look something up.
+const SEARCH_WORDS = /\b(news|latest|recent(ly)?|today|tonight|yesterday|tomorrow|this (week|month|year)|right now|currently|current|price|prices|cost|stocks?|score|scores|won|winning|game|match|playing|release[sd]?|released|update|election|weather|forecast|open|hours|schedule|search|look (it |that )?up|google|browse|web|online|who is|who's|20\d\d)\b/i;
+export function mayNeedSearch(text) { return SEARCH_WORDS.test(String(text || '')); }
 
 function sessionFrom(url) {
   const session = sessions.get(url.searchParams.get('client'));

@@ -672,7 +672,8 @@ function showLevel(element) {
   element.setAttribute('aria-valuetext', `${Math.round(value)}%`);
   element.classList.toggle('covered', value > 22);
 }
-// The thinking switch: Auto uses the cloud with the home server as backup, Local always the home server, Cloud never it.
+// The thinking switch: Auto has the cloud think and the home server speak (and take over when the cloud fails), Local
+// always uses the home server, Cloud never.
 // The settings page can change it too, so the menu asks the brain for the current choice each time it shows.
 function showBrain() {
   const use = state.settings?.homeServer?.use || 'auto';
@@ -683,7 +684,7 @@ async function setBrain(use) {
   try {
     const { settings } = await api('settings', { homeServer: { use } });
     state.settings = settings; showBrain();
-    note({ auto: 'Auto: the cloud, with the home server as backup.', local: 'Local: every answer comes from the home server.', cloud: 'Cloud: the home server is not used.' }[use]);
+    note({ auto: 'Auto: the cloud thinks, the home server speaks and is the backup.', local: 'Local: every answer comes from the home server.', cloud: 'Cloud: the home server is not used.' }[use]);
   } catch (error) { note(error.message, true); }
 }
 function syncControls() {

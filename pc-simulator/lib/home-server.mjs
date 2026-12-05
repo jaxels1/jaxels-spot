@@ -1,12 +1,23 @@
-// The home server: an always-on machine on the same network that runs Ollama (thinking), a Whisper server (hearing)
-// and Kokoro (speaking), all on their standard ports. jaxels uses the cloud services you chose while they work, and
-// switches to the home server on its own when the internet is down, or when a cloud service fails or runs out of
-// quota. It tries the cloud again a minute later (15 minutes after a quota error).
-// The switch (settings, home server; on the Spot also the quick menu) can also say Local: always the home server; or
-// Cloud: never.
+// The home server: an always-on machine on the same network that runs Ollama (thinking), Speaches (hearing with
+// Whisper, speaking with Piper) and Kokoro (another voice), all on their standard ports. jaxels uses the cloud services
+// you chose to think and hear while they work, and switches to the home server on its own when the internet is down,
+// or when a cloud service fails or runs out of quota. It tries the cloud again a minute later (15 minutes after a quota
+// error). The home server always speaks: its Piper voice answers in about half a second, a cloud voice takes seconds
+// and is metered. The switch (settings, home server; on the Spot also the quick menu) can also say Local: always the
+// home server; or Cloud: never.
 import { lookup } from 'node:dns/promises';
 
 export const HOME_PORTS = { chat: 11434, stt: 8000, tts: 8880 };
+// A home voice is either a Piper voice served by Speaches (its model id, such as speaches-ai/piper-en_US-ryan-medium)
+// or a Kokoro voice name (such as am_michael).
+const PIPER = /^(?:[\w.-]+\/)?piper-[a-z]{2}_[A-Z]{2}-([\w]+)-(?:x_low|low|medium|high)$/;
+
+/** How the home server speaks with this voice: the service URL, model and speaker to ask for. */
+export function homeVoice(base, voice) {
+  const piper = PIPER.exec(voice || '');
+  if (piper) return { service: 'kokoro', model: voice.includes('/') ? voice : `speaches-ai/${voice}`, voice: piper[1], url: `${base}:${HOME_PORTS.stt}/v1`, key: '' };
+  return { service: 'kokoro', model: 'kokoro', voice, url: `${base}:${HOME_PORTS.tts}/v1`, key: '' };
+}
 const CLOUD_HOST = 'generativelanguage.googleapis.com';
 const CLOUD_CHAT = new Set(['gemini', 'openai', 'anthropic']);
 const CLOUD_STT = new Set(['gemini', 'browser', 'openai', 'deepgram', 'groq']);
@@ -41,7 +52,7 @@ export function withHome(config, parts) {
     if (next.mode === 'realtime') next.mode = 'modular';
   }
   if (parts.stt) next.stt = { service: 'whisper_lan', model: home.speechModel, url: `${base}:${HOME_PORTS.stt}/v1`, key: '' };
-  if (parts.tts) next.tts = { service: 'kokoro', model: 'kokoro', voice: home.voice, url: `${base}:${HOME_PORTS.tts}/v1`, key: '' };
+  if (parts.tts) next.tts = homeVoice(base, home.voice);
   next.atHome = { chat: Boolean(parts.chat || config.atHome?.chat), stt: Boolean(parts.stt || config.atHome?.stt), tts: Boolean(parts.tts || config.atHome?.tts) };
   return next;
 }
@@ -78,9 +89,11 @@ export async function homeParts(config, voiceService = config.tts.service) {
   if (!cloud.chat && !cloud.stt && !cloud.tts) return null;
   // Local: every cloud part goes home, whether or not the cloud works.
   if (config.homeServer.use === 'local') return cloud;
+  // Auto: the voice is the home server's anyway (much quicker than a cloud voice, and not metered).
   const online = await cloudReachable();
   const now = Date.now(), parts = {};
-  for (const part of ['chat', 'stt', 'tts']) parts[part] = cloud[part] && (!online || now < resting[part]);
+  for (const part of ['chat', 'stt']) parts[part] = cloud[part] && (!online || now < resting[part]);
+  parts.tts = cloud.tts;
   return parts;
 }
 
@@ -106,7 +119,12 @@ export async function checkHome(config) {
       const models = (await ask('/v1/models', HOME_PORTS.stt)).data?.map((model) => model.id) || [];
       return models.includes(home.speechModel) ? { ok: true } : { ok: false, problem: `model ${home.speechModel} is not downloaded` };
     }),
-    check('tts', async () => { await ask('/health', HOME_PORTS.tts); return { ok: true }; }),
+    check('tts', async () => {
+      const voice = homeVoice(base, home.voice);
+      if (voice.model === 'kokoro') { await ask('/health', HOME_PORTS.tts); return { ok: true }; }
+      const models = (await ask('/v1/models', HOME_PORTS.stt)).data?.map((model) => model.id) || [];
+      return models.includes(voice.model) ? { ok: true } : { ok: false, problem: `voice ${voice.model} is not downloaded` };
+    }),
   ]));
 }
 

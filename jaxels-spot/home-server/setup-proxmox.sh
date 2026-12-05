@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
-# jaxels home server on Proxmox: creates a container named "spot" with everything the Echo Spot falls back to when the
-# internet is down or Gemini is out of quota:
+# jaxels home server on Proxmox: creates a container named "spot" with the Echo Spot's voice, and everything it falls
+# back to when the internet is down or Gemini is out of quota (or always, with the switch on Local):
 #   Thinking  Ollama + granite4:tiny-h                       port 11434
-#   Hearing   Speaches (Whisper) + faster-distil-whisper-small.en   port 8000
-#   Voice     Kokoro (voice am_michael)                      port 8880
+#   Hearing   Speaches (Whisper) + faster-whisper-base.en    port 8000
+#   Voice     Speaches (Piper) + piper-en_US-ryan-medium     port 8000 (Kokoro, a slower voice, on 8880)
 #
 # Run it as root in the Proxmox host's Shell (web page: the host, then Shell). It needs internet access while it
 # runs (a few GB of downloads). Running it again reuses the "spot" container and only fills in what is missing.
 #
 # Options (environment variables): CORES (default 6), MEMORY in MB (default 12288), DISK in GB (default 40),
-# MODEL (default granite4:tiny-h), STORAGE (default: local-lvm if present, else local), BRIDGE (default vmbr0).
+# MODEL (default granite4:tiny-h), WHISPER (default Systran/faster-whisper-base.en),
+# VOICE (default speaches-ai/piper-en_US-ryan-medium), STORAGE (default: local-lvm if present, else local),
+# BRIDGE (default vmbr0).
 set -euo pipefail
 
 CORES=${CORES:-6}
 MEMORY=${MEMORY:-12288}
 DISK=${DISK:-40}
 MODEL=${MODEL:-granite4:tiny-h}
-WHISPER=${WHISPER:-Systran/faster-distil-whisper-small.en}
+WHISPER=${WHISPER:-Systran/faster-whisper-base.en}
+VOICE=${VOICE:-speaches-ai/piper-en_US-ryan-medium}
 BRIDGE=${BRIDGE:-vmbr0}
 NAME=spot
 
@@ -103,6 +106,9 @@ pct exec "$ID" -- bash -c "cd /opt/jaxels && docker-compose exec -T ollama ollam
 say "Downloading the hearing model $WHISPER"
 pct exec "$ID" -- curl -fsS -X POST "http://localhost:8000/v1/models/$WHISPER" >/dev/null \
   || echo "  (could not download $WHISPER through the API; jaxels' Check home server button will say if it is missing)"
+
+say "Downloading the voice $VOICE"
+pct exec "$ID" -- curl -fsS -X POST "http://localhost:8000/v1/models/$VOICE" >/dev/null   || echo "  (could not download $VOICE through the API; jaxels' Check home server button will say if it is missing)"
 
 # ---- a time server for the Spot -----------------------------------------------------------------------------
 # The Spot forgets the date when unplugged and gets it back over NTP, which some routers block. jaxels then asks the

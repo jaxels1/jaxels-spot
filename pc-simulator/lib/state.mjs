@@ -20,7 +20,7 @@ export const defaults = {
   search: { service: 'auto', key: '', model: 'gemini-3.5-flash-lite' },
   home: { url: '', key: '', transport: 'rest', allowed: [] },
   // The home server jaxels switches to when the cloud is unreachable or out of quota (see lib/home-server.mjs).
-  homeServer: { use: 'auto', url: '', chatModel: 'granite4:tiny-h', speechModel: 'Systran/faster-distil-whisper-small.en', voice: 'am_michael' },
+  homeServer: { use: 'auto', url: '', chatModel: 'granite4:tiny-h', speechModel: 'Systran/faster-whisper-base.en', voice: 'speaches-ai/piper-en_US-ryan-medium' },
   webhooks: [],
 };
 

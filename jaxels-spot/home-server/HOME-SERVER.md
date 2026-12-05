@@ -1,8 +1,9 @@
 # jaxels home server
 
-jaxels normally uses Gemini to hear you, think and speak. With a home server set, it switches to the home server
-by itself when the internet is down, or when Gemini fails or runs out of quota, and goes back to Gemini a minute
-later (15 minutes after a quota error). Nothing to press.
+jaxels normally uses Gemini to hear you and think. With a home server set, the home server speaks (its Piper voice
+answers in about half a second; Gemini's voice takes seconds and has a small free quota), and it takes over
+everything by itself when the internet is down, or when Gemini fails or runs out of quota, going back to Gemini a
+minute later (15 minutes after a quota error). Nothing to press.
 
 A switch decides this: **Auto** (the above), **Local** (always the home server, even when Gemini works) or **Cloud**
 (never the home server). It is in the Spot's pull-down menu, under Settings and Power, and in the settings page under
@@ -13,8 +14,9 @@ The home server runs three free programs, all on the CPU (no GPU needed):
 | Part | Program | Port |
 |---|---|---|
 | Thinking | Ollama with `granite4:tiny-h` | 11434 |
-| Hearing | Speaches (Whisper) with `Systran/faster-distil-whisper-small.en` | 8000 |
-| Voice | Kokoro, voice `am_michael` | 8880 |
+| Hearing | Speaches (Whisper) with `Systran/faster-whisper-base.en` | 8000 |
+| Voice | Speaches (Piper) with `speaches-ai/piper-en_US-ryan-medium` | 8000 |
+| Another voice (optional, slower) | Kokoro, voice `am_michael` | 8880 |
 
 It needs to be on the same network as the Spot, always on, with Docker, and about 12 GB of disk.
 Setup needs the internet once, to download the programs and models (a few GB).
@@ -48,11 +50,12 @@ reservation, so it only uses what the models need (about 6–7 GB with `granite4
    docker compose up -d
    ```
 
-2. Download the two models (once):
+2. Download the three models (once):
 
    ```sh
    docker compose exec ollama ollama pull granite4:tiny-h
-   curl -X POST http://localhost:8000/v1/models/Systran/faster-distil-whisper-small.en
+   curl -X POST http://localhost:8000/v1/models/Systran/faster-whisper-base.en
+   curl -X POST http://localhost:8000/v1/models/speaches-ai/piper-en_US-ryan-medium
    ```
 
    Kokoro downloads nothing more: its voices are inside it.
@@ -82,14 +85,19 @@ reservation, so it only uses what the models need (about 6–7 GB with `granite4
 
 ## Choices
 
-- **Voice:** any Kokoro voice. Male: `am_michael`, `am_adam`, `am_onyx`, `am_puck`, `am_echo`, `am_eric`, `am_liam`, `am_fenrir`.
+- **Voice:** a Piper voice (download it like the others, then enter its name), or a Kokoro voice name. Piper is
+  about six times quicker on a CPU (about 0.5 s a sentence against 3 s), Kokoro sounds more natural.
+  Piper, male: `speaches-ai/piper-en_US-ryan-medium`, `speaches-ai/piper-en_US-hfc_male-medium`,
+  `speaches-ai/piper-en_US-joe-medium`, British `speaches-ai/piper-en_GB-alan-medium`; female:
+  `speaches-ai/piper-en_US-amy-medium`, `speaches-ai/piper-en_US-hfc_female-medium`.
+  Kokoro, male: `am_michael`, `am_adam`, `am_onyx`, `am_puck`, `am_echo`, `am_eric`, `am_liam`, `am_fenrir`.
   Female: `af_heart`, `af_bella`, `af_nicole`, `af_sky`. British: `bm_george`, `bm_lewis`, `bf_emma`.
+- **Hearing model:** `Systran/faster-whisper-base.en` hears a short request in about a second on a CPU.
+  `Systran/faster-distil-whisper-small.en` is a little more accurate and takes about twice as long.
 - **Thinking model:** `granite4:tiny-h` (about 4 GB of RAM while loaded) is a mixture of experts: it uses only about
   1B of its 7B weights per word, so on a CPU it answers in about a second once warm, and calls jaxels' tools reliably.
   It is a small model, though, and sometimes slips on simple sums. `qwen3:8b` (about 6 GB) is smarter but answers
   about five times slower; pull it like the first one and enter it under Models.
-- To use the home server's voice all the time (not only as a backup), choose Voice, Speech service, LAN Kokoro, with
-  `http://<server address>:8880/v1`.
 
 ## Updating
 

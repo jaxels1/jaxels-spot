@@ -102,6 +102,28 @@ sometimes gets simple sums wrong.
 **Checked:** `work/verify-home-switch.mjs` requires each turn to resend the previous one unchanged, the time as its
 own note, and no `**` reaching the page or Kokoro.
 
+### 10. Answers were slow, on Auto and on Local (0.1.11)
+**Seen:** answers took many seconds to start; a fun fact about the moon took 16 s on Local.
+**Measured on the Spot** (typed questions, time to the first spoken sentence):
+- both brains searched the web for general knowledge ("the capital of France", the moon), adding 5 to 12 s;
+- the home voice (Kokoro) took about 3 s per sentence, even for four words;
+- the home hearing model took 2.2 s for a short request;
+- on Auto, Gemini's voice was out of quota, so every answer waited for a failed request and then Kokoro.
+
+**Fix:**
+- the instructions now say to answer from knowledge and search only for things that change (news, prices, scores,
+  schedules). Home models ignore that, so on Local each question also carries a short "no search needed" note
+  unless it mentions something current;
+- the home server's voice is Piper (through Speaches, `speaches-ai/piper-en_US-ryan-medium`, about 0.4 s a sentence),
+  and on Auto the home server always speaks. Kokoro voice names still work;
+- the home hearing model is `Systran/faster-whisper-base.en` (1.1 s);
+- the time is given as it is said ("Saturday, December 5, 2026 at 2:35 PM PST"), not as raw clock text, which the
+  home model used to read out.
+
+**Result on the Spot:** Local 1.3 to 2.7 s (was 5 to 16 s); Auto 1.1 to 1.6 s (was 3 to 11 s).
+**Checked:** `work/verify-home-switch.mjs` (Piper speaks on Auto and Local, a Kokoro name uses Kokoro, Cloud never
+goes home); `work/verify-google-search.cjs` checks the new search rule.
+
 ## Found, not fixed in jaxels (outside it)
 
 - **The router blocks the Spot.** Every plain web request from the Spot gets the router's "paused" block page, and
