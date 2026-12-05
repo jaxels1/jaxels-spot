@@ -109,7 +109,17 @@ function cameraRequest(session, question, signal) {
 }
 
 const CUE_INTENSITY = .7;
-const CUE_PATTERN = /[[[^]]{0,48}]]/g;
+const CUE_PATTERN = /\[\[[^\]]{0,48}\]\]/g;
+
+// Plain words for the screen when the voice service refuses; the full error stays in the log.
+function voiceTrouble(error) {
+  const text = message(error);
+  if (/\b429\b|quota|rate.?limit/i.test(text)) return { title: 'Voice out of quota', hint: 'Try later or change the voice model',
+    message: 'The voice is out of quota for now. Try again later, pick another voice model in Voice, or turn on billing for the key.' };
+  if (/\b40[13]\b|api key|permission/i.test(text)) return { title: 'Voice key refused', hint: 'Check the key in Voice',
+    message: 'The voice service did not accept the key. Check it in Voice or Connections.' };
+  return { title: 'Voice failed', hint: 'Details are in Activity', message: `The voice failed: ${text.slice(0, 140)}` };
+}
 
 function sentenceQueue(deliver) {
   let pending = '';
@@ -146,20 +156,36 @@ async function turn(session, input) {
   // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
   const voice = input.voice === 'gemini' && config.tts.service === 'browser' && config.providers.gemini.key
     ? { ...config, tts: { ...config.tts, service: 'gemini', model: '', voice: '', key: '' } } : config;
-  const pipeline = sentenceQueue((sentence) => {
-    if (!voiced) return;
+  let voiceFailed = false, batch = [];
+  const say = (sentence) => {
     // Cues ride inside their sentence so the face acts them as the words are heard; the voice never reads them.
-    const spoken = sentence.replace(CUE_PATTERN, ' ').replace(/s+/g, ' ').trim();
+    const spoken = sentence.replace(CUE_PATTERN, ' ').replace(/\s+/g, ' ').trim();
     if (!spoken) { playQueue = playQueue.then(() => { if (!signal.aborted) emit('speak', { text: sentence }); }); return; }
     const synthesis = speech(voice, spoken, signal).then((audio) => ({ audio }), (error) => ({ error }));
     playQueue = playQueue.then(async () => {
       const result = await synthesis;
       if (signal.aborted) return;
-      if (result.error) return emit('log', { text: `Speech · ${message(result.error)}` });
+      if (result.error) {
+        emit('log', { text: `Speech · ${message(result.error)}` });
+        if (!voiceFailed) { voiceFailed = true; emit('voice_error', voiceTrouble(result.error)); }
+        return;
+      }
       if (!heard) { heard = true; metric('First speech queued'); }
       if (result.audio) emit('audio', { ...result.audio, text: sentence }); else emit('speak', { text: sentence });
     });
+  };
+  // Gemini's voice is metered per request. The first sentence still goes out alone so jaxels starts talking quickly;
+  // the rest of each stretch of speech goes out as one request, not one per sentence.
+  const batched = voice.tts.service === 'gemini';
+  let spokeFirst = false;
+  const pipeline = sentenceQueue((sentence) => {
+    if (!voiced) return;
+    if (!batched || !spokeFirst) { spokeFirst = true; say(sentence); } else batch.push(sentence);
   });
+  const speakNow = () => {
+    cues.finish(); pipeline.finish();
+    if (batch.length) { say(batch.join(' ')); batch = []; }
+  };
   // Cues such as [[curious]] are stripped from the words and sent to the face in stream order.
   const cues = cueFilter((value) => {
     if (firstToken) { firstToken = false; metric('First text'); }
@@ -202,6 +228,7 @@ async function turn(session, input) {
         }
         // Models often call a tool without a word first. jaxels still hesitates out loud before slow work.
         if (firstToken) delta(stallLine(result.calls.map((call) => call.name)));
+        speakNow(); // What was said before a tool runs is heard before the wait, not after it.
         const results = await Promise.all(result.calls.slice(0, 12).map(async (call) => ({ role: 'tool', id: call.id,
           name: call.name, providerId: call.providerId, result: await tool(call.name, parseArguments(call.args)) })));
         if (hasSearchAnswer) {
@@ -217,7 +244,7 @@ async function turn(session, input) {
         session.history = history.slice(nextUser < 0 ? 0 : nextUser);
       }
     }
-    cues.finish(); pipeline.finish(); await playQueue;
+    speakNow(); await playQueue;
     metric('Turn complete'); emit('done', {});
   } catch (error) { emit('error', { message: message(error) }); }
   finally { if (session.turn === aborter) session.turn = null; }

@@ -48,6 +48,28 @@ export class AudioIO {
     }, 1500);
   }
 
+  // The volume boop: one short, soft, round tone at the new level, so you hear how loud jaxels now is.
+  // Two sines an octave apart with a quick rise and a gentle fall; synthesized here, no sound file.
+  async boop() {
+    const now = performance.now();
+    if (now - (this.lastBoop || 0) < 110) return;
+    this.lastBoop = now;
+    await this.init();
+    const context = this.context, at = context.currentTime + .012, out = context.createGain();
+    out.gain.setValueAtTime(0, at);
+    out.gain.linearRampToValueAtTime(.3, at + .008);
+    out.gain.exponentialRampToValueAtTime(.001, at + .17);
+    out.connect(this.gain);
+    let left = 2;
+    for (const [frequency, level] of [[784, 1], [392, .32]]) {
+      const tone = context.createOscillator(), mix = context.createGain();
+      tone.type = 'sine'; tone.frequency.setValueAtTime(frequency, at); tone.frequency.exponentialRampToValueAtTime(frequency * .94, at + .17);
+      mix.gain.value = level; tone.connect(mix).connect(out);
+      tone.onended = () => { tone.disconnect(); mix.disconnect(); if (--left === 0) { out.disconnect(); this.idleSoon(); } };
+      tone.start(at); tone.stop(at + .19);
+    }
+  }
+
   async setSpeaker(id) {
     this.speaker = id;
     if (this.context?.setSinkId) await this.context.setSinkId(id).catch((error) => this.onError(error.message));

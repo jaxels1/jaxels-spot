@@ -73,6 +73,8 @@ window.addEventListener('message', (event) => {
     // The power menu shares the shell's menu motion; it is shown and hidden by openPower.
     if (powerFade) {
       power.style.setProperty('--menu-progress', amount);
+      // The power menu took the shield over from quick settings: those controls must not linger, drawn but dead.
+      if (!quickOpen) { radial.hidden = true; radial.style.setProperty('--menu-progress', 0); }
       if (!powerOpen && amount < .02) { powerFade = false; power.hidden = true; }
       return;
     }
@@ -534,6 +536,10 @@ function receive(event) {
       if (baseMode !== 'muted') sendShell('gesture', { gesture: 'droop', strength: .5, duration_ms: 1200, source: 'auto' });
       break;
     case 'log': log(data.text); break;
+    case 'voice_error':
+      note(data.message, true);
+      if (spot && !remote) sendShell('notice', { text: data.title, subtitle: data.hint, ms: 6000 });
+      break;
     case 'metric': log(`${data.label} · ${data.ms} ms`); break;
     case 'interrupt':
       if (data.requestTruncate) void interrupt(true, true); else void interrupt(false, true);
@@ -558,8 +564,10 @@ function receive(event) {
   }
 }
 
+let quickTimer;
+function quickIdle() { clearTimeout(quickTimer); if (quickOpen) quickTimer = setTimeout(() => openQuick(false), 20000); }
 function openQuick(open) {
-  quickOpen = open;
+  quickOpen = open; quickIdle();
   $('quick-menu').setAttribute('aria-expanded', String(open));
   if (open) {
     syncControls();
@@ -610,6 +618,7 @@ function handOff() {
 if (spot) setTimeout(handOff, 15000);
 
 $('quick-menu').onclick = () => openQuick(!quickOpen);
+$('radial').addEventListener('pointerdown', quickIdle);
 $('radial').addEventListener('click', (event) => {
   const action = event.target.closest('[data-quick]')?.dataset.quick;
   // A tap on the empty face around the controls closes the menu.
@@ -672,12 +681,17 @@ radial.querySelectorAll('[data-slider]').forEach((element) => {
     if (drag?.id !== event.pointerId) return;
     slider.set(clamp(drag.start + (drag.y - event.clientY) / drag.height * 100, 0, 100)); showLevel(element);
   });
-  const end = (event) => { if (drag?.id === event.pointerId) drag = null; };
+  const end = (event) => {
+    if (drag?.id !== event.pointerId) return;
+    if (element.dataset.slider === 'volume' && slider.get() !== drag.start) boop();
+    drag = null;
+  };
   element.addEventListener('pointerup', end); element.addEventListener('pointercancel', end);
   element.addEventListener('keydown', (event) => {
     const step = { ArrowUp: 5, ArrowRight: 5, ArrowDown: -5, ArrowLeft: -5, PageUp: 20, PageDown: -20, Home: -100, End: 100 }[event.key];
     if (!step) return;
     event.preventDefault(); slider.set(clamp(slider.get() + step, 0, 100)); showLevel(element);
+    if (element.dataset.slider === 'volume') boop();
   });
 });
 // The menus are laid out in display units: one unit is 1/480 of the round screen, whatever size it is shown at.
@@ -710,13 +724,16 @@ canvas.addEventListener('pointerdown', (event) => {
   if (event.button !== 0) return;
   const box = canvas.getBoundingClientRect();
   const scale = 480 / box.width;
-  if (Math.hypot(event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2) * scale > 210) return;
-  pointer = { x: event.clientX, y: event.clientY, lastY: event.clientY, at: event.timeStamp, id: event.pointerId, scale, amount: 0, velocity: 0, dragging: false };
+  // Inside the face a touch can pet, talk or pull the menu down. Above it, near the top edge, a touch can only pull the
+  // menu down: that is where a finger naturally starts the swipe.
+  const edge = Math.hypot(event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2) * scale > 210;
+  if (edge && (event.clientY - box.top) * scale > 130) return;
+  pointer = { x: event.clientX, y: event.clientY, lastY: event.clientY, at: event.timeStamp, id: event.pointerId, scale, amount: 0, velocity: 0, dragging: false, edge };
   canvas.setPointerCapture(event.pointerId); lastInteraction = performance.now();
   // On the Spot, holding a finger still on the face is push to talk; lifting it finishes.
-  if (spot) {
+  if (spot && !edge) {
     const held = pointer;
-    held.hold = setTimeout(() => { if (pointer === held && !held.dragging && !muted) { held.talking = true; void startCapture(); } }, 450);
+    held.hold = setTimeout(() => { if (pointer === held && !held.dragging && !muted) { held.talking = true; void startCapture(); } }, 320);
   }
 });
 canvas.addEventListener('pointermove', (event) => {
@@ -745,7 +762,7 @@ function releasePointer(event, cancelled = false) {
     else sendShell('menu', { open: false, velocity: cancelled ? 0 : velocity });
     return;
   }
-  if (cancelled || Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) * gesture.scale > 22) return;
+  if (cancelled || gesture.edge || Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) * gesture.scale > 22) return;
   if (currentTurn || played || searches.size || serviceState === 'thinking') { void interrupt(); return; }
   if (shown?.visual.action === 'qr') { useStandardFace(); return; }
   const box = canvas.getBoundingClientRect();
@@ -766,13 +783,15 @@ document.addEventListener('keydown', (event) => {
 $('push').onclick = () => { void (capture ? finishCapture() : startCapture()); };
 $('mute').onclick = toggleMute;
 $('interrupt').onclick = () => { clearTimeout(alarmTimer); alarmTimer = null; updateFace(true); void interrupt(); };
+// The boop follows a deliberate volume change (a button press, a slider let go), never a sync from the system.
+function boop() { if (!remote) void audio.boop().catch(() => {}); }
 function changeVolume(value) {
   setVolume(value);
   if (quickOpen || powerOpen) { syncControls(); return; }
   displayExpression(null, 2250, { action: 'volume', value: Number($('volume').value) });
 }
-$('lower-volume').onclick = () => changeVolume(Number($('volume').value) - 8);
-$('upper-volume').onclick = () => changeVolume(Number($('volume').value) + 8);
+$('lower-volume').onclick = () => { changeVolume(Number($('volume').value) - 8); boop(); };
+$('upper-volume').onclick = () => { changeVolume(Number($('volume').value) + 8); boop(); };
 $('volume').oninput = () => changeVolume($('volume').value);
 
 // The Spot's own buttons. The launcher changes the real volume and reports the level; the eyes show it.
@@ -781,6 +800,7 @@ const power = $('power');
 let powerOpen = false, powerFade = false, powerTimer;
 function openPower(open) {
   if (open && quickOpen) openQuick(false);
+  if (open) { radial.hidden = true; radial.style.setProperty('--menu-progress', 0); }
   powerOpen = open; clearTimeout(powerTimer); power.inert = !open;
   if (open) { power.hidden = false; powerFade = shellReady; power.classList.toggle('bare', !shellReady); }
   // Without the shell's menu motion (it is still loading), the menu simply appears and disappears.
@@ -819,7 +839,7 @@ power.addEventListener('click', (event) => {
   openPower(false);
   if (choice !== 'close') native('power', choice);
 });
-onSpot('volume', ({ value, show = true }) => { if (show) changeVolume(value); else setVolume(value); });
+onSpot('volume', ({ value, show = true }) => { if (show) { changeVolume(value); boop(); } else setVolume(value); });
 onSpot('key', ({ key }) => {
   wake();
   if (key === 'mute') { if (powerOpen) openPower(false); else toggleMute(); }

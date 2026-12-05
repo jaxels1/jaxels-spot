@@ -601,6 +601,8 @@ let idlePlan={index:0,nextFixation:state.since+fixationSteps[0].hold,nextBlink:s
 let attention=null, afterglow=null;
 // The Spot's browser panel: a live QR code for its own settings page, with the address and pairing code under it.
 let qrLive=null;
+// A short line under the eyes (such as "Voice out of quota") that fades out on its own and never moves the eyes.
+let shellNotice=null;
 const listenTrack={talk:0,quiet:0,lastNod:0,nods:0};
 // [strength, seconds to fade] for feelings that linger after a reply. Thinking and sleep moods do not.
 const AFTERGLOW={happy:[.5,15],excited:[.42,11],love:[.5,16],sad:[.55,22],curious:[.4,10],skeptical:[.36,10],confused:[.36,8],
@@ -1341,6 +1343,13 @@ function decorate(now,dt) {
     ctx.restore();
   }
   if (display) central(display.text,display.subtitle,a,display.options);
+  else if (shellNotice) {
+    if (now>shellNotice.until) shellNotice=null;
+    else {
+      const shown=reduceMotion.matches?1:Math.min(smoothstep((now-shellNotice.start)/260),smoothstep((shellNotice.until-now)/420));
+      central(shellNotice.text,shellNotice.subtitle,shown,{y:C+156,size:22,weight:500,labelY:24});
+    }
+  }
   if (s==='boot') roundSquare(284,159,18*smoothstep((age-.72)/.23),[130,235,255],1.4);
   if (s==='loading'||s==='boot-return') {
     const phase=still?0:age*8/.9, size=12*accent;
@@ -1611,6 +1620,9 @@ if (embedded) {
       shellMenu=data.open;
       if (shellMenu) menuTitle=typeof data.title==='string'&&data.title?data.title.slice(0,24):'Quick Menu';
       if (shellMenu) enter('menu'); else if(!shellReaction||state.mode==='menu') applyBase();
+    } else if (data?.jaxelsShell==='notice') {
+      const text=String(data.text||'').slice(0,40);
+      shellNotice=text?{text,subtitle:String(data.subtitle||'').slice(0,48),start:performance.now(),until:performance.now()+clamp(Number(data.ms)||5000,1500,12000)}:null;
     } else if (data?.jaxelsShell==='qr-code') {
       const matrix=Array.isArray(data.matrix)?data.matrix:[], size=matrix.length;
       const valid=size>=21&&size<=57&&matrix.every((row)=>typeof row==='string'&&row.length===size&&/^[01]+$/.test(row));
