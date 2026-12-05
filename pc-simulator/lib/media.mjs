@@ -72,7 +72,8 @@ export async function transcribe(config, data, signal) {
     if (!auth) throw new Error(service === 'browser'
       ? 'This browser cannot recognize speech. Save a Gemini key in Connections, or choose a speech service in Voice.'
       : 'Save a Gemini API key in Connections to use Gemini speech recognition.');
-    const name = (model || gemini.model || 'gemini-2.5-flash').replace(/^models\//, '');
+    const textModel = !/tts/i.test(gemini.model || '') && gemini.model;
+    const name = (model || textModel || 'gemini-2.5-flash').replace(/^models\//, '');
     const ask = `Transcribe the speech in this recording${config.language ? ` (language: ${config.language})` : ''}. `
       + 'Reply with only the exact words spoken, without notes or quotes. If nobody speaks, reply with nothing.';
     const response = await http(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(name)}:generateContent`, {
@@ -100,6 +101,21 @@ export async function transcribe(config, data, signal) {
   return (await (await http(endpoint(base, 'audio/transcriptions'), { method: 'POST', headers: bearer(auth), body: form, signal })).json()).text || '';
 }
 
+// With no Gemini TTS model entered, jaxels asks Gemini which speech models this key can use and picks one
+// (a Flash model first, then the newest name), once per key.
+const ttsModels = new Map();
+async function geminiTtsModel(key, signal) {
+  if (ttsModels.has(key)) return ttsModels.get(key);
+  const response = await http('https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000', { headers: { 'x-goog-api-key': key }, signal });
+  const names = ((await response.json()).models || [])
+    .filter((m) => /tts/i.test(m.name || '') && (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map((m) => m.name.replace(/^models\//, ''))
+    .sort((a, b) => (Number(/flash/.test(b)) - Number(/flash/.test(a))) || b.localeCompare(a, 'en', { numeric: true }));
+  if (!names.length) throw new Error('This Gemini key has no text-to-speech model. Choose another speech output in Voice.');
+  ttsModels.set(key, names[0]);
+  return names[0];
+}
+
 export async function speech(config, text, signal) {
   const { service, model, voice, url, key } = config.tts;
   if (service === 'browser' || service === 'off') return null;
@@ -111,10 +127,12 @@ export async function speech(config, text, signal) {
       body: JSON.stringify({ text, model_id: model || 'eleven_flash_v2_5' }),
     });
   } else if (service === 'gemini') {
-    if (!model) throw new Error('Enter a Gemini TTS model in Voice.');
-    response = await http(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model.replace(/^models\//, ''))}:generateContent`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': requireKey(key || config.providers.gemini.key) }, signal,
-      body: JSON.stringify({ contents: [{ parts: [{ text: `Read this aloud as written: ${text}` }] }], generationConfig: {
+    const auth = requireKey(key || config.providers.gemini.key);
+    const name = model ? model.replace(/^models\//, '') : await geminiTtsModel(auth, signal);
+    response = await http(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(name)}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': auth }, signal,
+      // Only the words: some TTS models read an instruction such as "Read this aloud" out loud too.
+      body: JSON.stringify({ contents: [{ parts: [{ text }] }], generationConfig: {
         responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice || 'Kore' } } },
       } }),
     });

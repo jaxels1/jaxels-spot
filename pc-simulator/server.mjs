@@ -143,12 +143,15 @@ async function turn(session, input) {
   const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal);
   let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true;
   const voiced = input.speak !== false && config.tts.service !== 'off';
+  // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
+  const voice = input.voice === 'gemini' && config.tts.service === 'browser' && config.providers.gemini.key
+    ? { ...config, tts: { ...config.tts, service: 'gemini', model: '', voice: '', key: '' } } : config;
   const pipeline = sentenceQueue((sentence) => {
     if (!voiced) return;
     // Cues ride inside their sentence so the face acts them as the words are heard; the voice never reads them.
     const spoken = sentence.replace(CUE_PATTERN, ' ').replace(/s+/g, ' ').trim();
     if (!spoken) { playQueue = playQueue.then(() => { if (!signal.aborted) emit('speak', { text: sentence }); }); return; }
-    const synthesis = speech(config, spoken, signal).then((audio) => ({ audio }), (error) => ({ error }));
+    const synthesis = speech(voice, spoken, signal).then((audio) => ({ audio }), (error) => ({ error }));
     playQueue = playQueue.then(async () => {
       const result = await synthesis;
       if (signal.aborted) return;

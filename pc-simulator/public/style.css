@@ -74,10 +74,11 @@ button:disabled { opacity: .65; cursor: default; }
 #radial .cc-pill[data-quick="reboot"], #radial .cc-pill[data-quick="power"] { --x: 244; --y: 220; --w: 100; --h: 46; --i: 4; }
 #radial .cc-close { --x: 218; --y: 280; --w: 44; --h: 44; --i: 5; }
 #power .cc-row { --x: 130; --w: 220; --h: 46; }
-#power [data-power="sleep"] { --y: 98; --i: 0; }
-#power [data-power="restart"] { --y: 152; --i: 1; }
-#power [data-power="off"] { --y: 206; --i: 2; }
-#power .cc-close { --x: 218; --y: 280; --w: 44; --h: 44; --i: 3; }
+#power [data-power="sleep"] { --y: 84; --i: 0; }
+#power [data-power="restart"] { --y: 136; --i: 1; }
+#power [data-power="update"] { --y: 188; --i: 2; }
+#power [data-power="off"] { --y: 240; --i: 3; }
+#power .cc-close { --x: 218; --y: 298; --w: 44; --h: 44; --i: 4; }
 .radial svg { fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
 .radial button { cursor: pointer; padding: 0; font: inherit; color: inherit; }
 .radial button:focus-visible, .cc-slider:focus-visible { outline: calc(2 * var(--u)) solid var(--cyan); outline-offset: calc(2 * var(--u)); }

@@ -4,7 +4,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Log;
@@ -14,6 +17,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Map;
+import java.util.TimeZone;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -29,6 +33,10 @@ public final class BrainService extends Service {
     private static Process node;
     private static Thread keeper;
     private static volatile boolean stopping;
+    /** Node reads the time zone once, from TZ: a new zone in Android's settings restarts the brain to pick it up. */
+    private final BroadcastReceiver zoneChanged = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) { new Thread(BrainService::stopNode, "jaxels-zone").start(); }
+    };
 
     @Override
     public void onCreate() {
@@ -37,6 +45,7 @@ public final class BrainService extends Service {
         notifications.createNotificationChannel(new NotificationChannel("brain", "jaxels", NotificationManager.IMPORTANCE_MIN));
         startForeground(1, new Notification.Builder(this, "brain").setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("jaxels is running").setOngoing(true).build());
+        registerReceiver(zoneChanged, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED));
     }
 
     @Override
@@ -87,6 +96,7 @@ public final class BrainService extends Service {
             env.put("JAXELS_HOST", "0.0.0.0");
             env.put("JAXELS_PORT", String.valueOf(PORT));
             env.put("JAXELS_DEVICE", "spot");
+            env.put("TZ", TimeZone.getDefault().getID());
             env.put("JAXELS_VERSION", BuildInfo.VERSION_NAME);
             env.put("SSL_CERT_DIR", "/system/etc/security/cacerts");
             builder.directory(brain).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(log));
@@ -138,6 +148,7 @@ public final class BrainService extends Service {
     @Override
     public void onDestroy() {
         stopping = true;
+        unregisterReceiver(zoneChanged);
         stopNode();
         super.onDestroy();
     }

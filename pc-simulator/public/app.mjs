@@ -306,7 +306,9 @@ async function submit(input) {
   const turn = uuid(); currentTurn = turn; reply = null; performer.reset(); works.clear(); setMode(input.audio ? 'listening' : 'thinking');
   if (!(input.text && firstImpression(input.text)) && cutOff) sendShell('gesture', { gesture: 'blink', source: 'auto' });
   react(input.text);
-  try { await api('turn', { ...input, turn, speak: !remote }); }
+  // The Spot's system voice is Android's text-to-speech engine; LineageOS has none, so Gemini speaks instead.
+  const voice = spot && state.settings?.tts.service === 'browser' && !native('ttsReady') && state.settings?.providers?.gemini?.hasKey ? 'gemini' : undefined;
+  try { await api('turn', { ...input, turn, speak: !remote, voice }); }
   catch (error) { if (currentTurn === turn) { currentTurn = ''; note(error.message, true); setMode('idle'); } }
 }
 
@@ -783,12 +785,37 @@ function openPower(open) {
   if (open) { power.hidden = false; powerFade = shellReady; power.classList.toggle('bare', !shellReady); }
   // Without the shell's menu motion (it is still loading), the menu simply appears and disappears.
   if (!shellReady) { power.hidden = !open; power.style.setProperty('--menu-progress', open ? 1 : 0); }
-  if (open) { power.querySelector('button').focus({ preventScroll: true }); powerTimer = setTimeout(() => openPower(false), 9000); }
+  if (open) {
+    updateCheck++; power.querySelector('[data-power="update"] span').textContent = 'Check for updates';
+    power.querySelector('button').focus({ preventScroll: true }); powerTimer = setTimeout(() => openPower(false), 9000);
+  }
   sendShell('menu', { open, title: 'Power' });
+}
+// Check for updates asks the launcher's updater to look at GitHub now and shows its answer in the row. A newer release
+// downloads and installs by itself, then jaxels restarts on it.
+let updateCheck = 0;
+function checkForUpdates(row) {
+  const label = row.querySelector('span'), started = Date.now(), check = ++updateCheck;
+  const show = (text) => { if (check === updateCheck) label.textContent = text; };
+  const keepOpen = () => { clearTimeout(powerTimer); powerTimer = setTimeout(() => openPower(false), 9000); };
+  show('Checking…'); keepOpen(); native('checkForUpdates');
+  const poll = () => {
+    if (check !== updateCheck) return;
+    let status = {};
+    try { status = JSON.parse(native('info') || '{}').update || {}; } catch {}
+    const fresh = Number(status.checked) >= started - 1000;
+    if (fresh && status.state === 'current') { show(status.latest ? `Up to date · ${status.latest}` : 'Up to date'); keepOpen(); return; }
+    if (fresh && status.state === 'error') { show('Update failed'); keepOpen(); return; }
+    if (fresh && ['downloading', 'installing'].includes(status.state)) { show(status.latest ? `Installing ${status.latest}…` : 'Installing…'); keepOpen(); }
+    if (Date.now() - started > 90_000) { show('No answer · try later'); return; }
+    setTimeout(poll, 1500);
+  };
+  setTimeout(poll, 1500);
 }
 power.addEventListener('click', (event) => {
   const choice = event.target.closest('[data-power]')?.dataset.power;
   if (!choice) return;
+  if (choice === 'update') { checkForUpdates(event.target.closest('[data-power]')); return; }
   openPower(false);
   if (choice !== 'close') native('power', choice);
 });
