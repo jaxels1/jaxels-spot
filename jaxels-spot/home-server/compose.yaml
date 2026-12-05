@@ -1,6 +1,6 @@
 # jaxels home server: what jaxels switches to when the internet is down or Gemini is out of quota.
 # Runs on any always-on machine with Docker on the Spot's network; no GPU needed.
-#   Thinking: Ollama        port 11434  (model: qwen3:8b)
+#   Thinking: Ollama        port 11434  (model: granite4:tiny-h)
 #   Hearing:  Speaches      port 8000   (Whisper model: Systran/faster-distil-whisper-small.en)
 #   Voice:    Kokoro        port 8880   (voice: am_michael)
 # See HOME-SERVER.md next to this file.

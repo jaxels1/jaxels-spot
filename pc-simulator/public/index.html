@@ -60,6 +60,9 @@
           <button type="button" class="tile cc-pill" data-quick="settings"><svg><use href="#i-qr"/></svg><span>Settings</span></button>
           <button type="button" class="tile cc-pill pc-only" data-quick="reboot" aria-label="Replay boot" title="Replay boot"><svg><use href="#i-reboot"/></svg><span>Reboot</span></button>
           <button type="button" class="tile cc-pill spot-only" data-quick="power"><svg><use href="#i-power"/></svg><span>Power</span></button>
+          <div class="tile cc-brain" role="radiogroup" aria-label="Thinking: the cloud, the home server, or automatic" title="Auto: the cloud, with the home server as backup. Local: always the home server. Cloud: never the home server.">
+            <button type="button" role="radio" data-brain="auto" aria-checked="true">Auto</button><button type="button" role="radio" data-brain="local" aria-checked="false">Local</button><button type="button" role="radio" data-brain="cloud" aria-checked="false">Cloud</button>
+          </div>
           <button type="button" class="tile cc-close" data-quick="close" aria-label="Close quick settings"><svg><use href="#i-up"/></svg></button>
         </div>
         <div id="power" class="radial" role="group" aria-label="Power" inert hidden>
@@ -129,11 +132,12 @@
         </form>
         <form id="home-server-form" class="form-grid">
           <h3 class="span-2">Home server</h3>
-          <p class="span-2 field-note">When the internet is down or Gemini is out of quota, jaxels uses the home server for hearing, thinking and its voice, then goes back on its own.</p>
+          <p class="span-2 field-note">On Auto, when the internet is down or Gemini is out of quota, jaxels uses the home server for hearing, thinking and its voice, then goes back on its own.</p>
+          <label class="span-2">Use<select id="home-server-use"><option value="auto">Auto: the cloud, with the home server as backup</option><option value="local">Local: always the home server</option><option value="cloud">Cloud: never the home server</option></select></label>
           <label>Address<input id="home-server-url" inputmode="url" placeholder="192.168.1.20" autocomplete="off"></label>
           <label>Voice<input id="home-server-voice" placeholder="am_michael"></label>
           <details class="span-2"><summary>Models</summary>
-            <div class="form-grid"><label>Thinking model (Ollama)<input id="home-server-chat" placeholder="qwen2.5:3b"></label>
+            <div class="form-grid"><label>Thinking model (Ollama)<input id="home-server-chat" placeholder="granite4:tiny-h"></label>
             <label>Hearing model (Whisper)<input id="home-server-speech" placeholder="Systran/faster-distil-whisper-small.en"></label></div>
           </details>
           <div class="actions span-2"><button class="primary" type="submit">Save home server</button><button id="check-home-server" type="button" class="secondary">Check home server</button></div>

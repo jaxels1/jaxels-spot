@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # jaxels home server on Proxmox: creates a container named "spot" with everything the Echo Spot falls back to when the
 # internet is down or Gemini is out of quota:
-#   Thinking  Ollama + qwen3:8b                              port 11434
+#   Thinking  Ollama + granite4:tiny-h                       port 11434
 #   Hearing   Speaches (Whisper) + faster-distil-whisper-small.en   port 8000
 #   Voice     Kokoro (voice am_michael)                      port 8880
 #
@@ -9,13 +9,13 @@
 # runs (a few GB of downloads). Running it again reuses the "spot" container and only fills in what is missing.
 #
 # Options (environment variables): CORES (default 6), MEMORY in MB (default 12288), DISK in GB (default 40),
-# MODEL (default qwen3:8b), STORAGE (default: local-lvm if present, else local), BRIDGE (default vmbr0).
+# MODEL (default granite4:tiny-h), STORAGE (default: local-lvm if present, else local), BRIDGE (default vmbr0).
 set -euo pipefail
 
 CORES=${CORES:-6}
 MEMORY=${MEMORY:-12288}
 DISK=${DISK:-40}
-MODEL=${MODEL:-qwen3:8b}
+MODEL=${MODEL:-granite4:tiny-h}
 WHISPER=${WHISPER:-Systran/faster-distil-whisper-small.en}
 BRIDGE=${BRIDGE:-vmbr0}
 NAME=spot

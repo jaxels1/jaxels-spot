@@ -37,25 +37,15 @@ export class AudioIO {
   }
 
   // A running AudioContext keeps the device's speaker output open even when silent. On the Echo Spot that leaves the
-  // amplifier on, and it hisses loudly. So the context sleeps 1.5 s after the last sound or the microphone stops
-  // (8 s during an answer, see stayAwake); init() wakes it before anything plays or listens.
+  // amplifier on, and it hisses loudly. So the context sleeps 1.5 s after the last sound or the microphone stops;
+  // init() wakes it before anything plays or listens.
   idleSoon() {
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       if (this.context?.state === 'running' && !this.stream && !this.opening && !this.sources.size && !this.pending) {
         void this.context.suspend().catch(() => {});
       }
-    }, this.answering ? 8000 : 1500);
-  }
-
-  // While jaxels answers, the output stays awake between its sentences. Asleep, the Spot's amplifier switches off, and
-  // switching it back on for the next sentence (say, after "Let me check the time" while it looks the time up) made a
-  // burst of static. A pause mid-answer now only has the amplifier's faint hiss. The output sleeps 1.5 s after the
-  // answer is done, and after 8 s of silence even mid-answer, so an answer that never finishes cannot leave it hissing.
-  stayAwake(on) {
-    if (this.answering === on) return;
-    this.answering = on;
-    this.idleSoon();
+    }, 1500);
   }
 
   // The volume boop: one short, soft, round tone at the new level, so you hear how loud jaxels now is.
@@ -192,8 +182,6 @@ export class AudioIO {
     const epoch = this.epoch; this.pending++;
     this.queue = this.queue.then(async () => {
       if (epoch !== this.epoch) return;
-      // The voice plays through its own element; a running context alongside it holds the output open across the gaps.
-      if (this.answering) await this.init().catch(() => {});
       this.onPlaying(true);
       data.onStart?.();
       // onProgress(offset) reports which word of data.text is being spoken, so the face can react on that word.

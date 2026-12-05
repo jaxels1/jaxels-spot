@@ -12,6 +12,27 @@ export function wav(pcm, rate = 16000) {
   return Buffer.concat([header, pcm]);
 }
 
+// Gemini's voice used to arrive as bare 16-bit PCM. It now (December 2026) comes as a whole WAV file, with a signed C2PA
+// "content credentials" chunk after the sound. Wrapped again as if it were PCM, the inner header played as a click and
+// the credentials as two loud bursts of static after every sentence. This keeps only the sound: the PCM of the "data"
+// chunk and the rate from "fmt ". Bare PCM passes through unchanged. Null if it is a WAV of some other kind (the caller
+// then plays the file as it is).
+export function geminiPcm(bytes, rate) {
+  if (bytes.length < 12 || bytes.toString('latin1', 0, 4) !== 'RIFF' || bytes.toString('latin1', 8, 12) !== 'WAVE') return { pcm: bytes, rate };
+  let at = 12, data = null, plain = false;
+  while (at + 8 <= bytes.length) {
+    const id = bytes.toString('latin1', at, at + 4), size = bytes.readUInt32LE(at + 4), body = at + 8;
+    if (id === 'fmt ' && size >= 16 && body + 16 <= bytes.length) {
+      // 1 = PCM, one channel, 16 bits
+      plain = bytes.readUInt16LE(body) === 1 && bytes.readUInt16LE(body + 2) === 1 && bytes.readUInt16LE(body + 14) === 16;
+      rate = bytes.readUInt32LE(body + 4);
+    } else if (id === 'data') data = bytes.subarray(body, Math.min(bytes.length, body + size));
+    at = body + size + (size & 1);
+  }
+  if (!data) throw new Error('Gemini returned a voice file with no sound in it.');
+  return plain ? { pcm: data.subarray(0, data.length & ~1), rate } : null;
+}
+
 export function resample16to24(data) {
   const frames = data.length >> 1, target = Buffer.alloc(Math.floor(frames * 1.5) * 2);
   for (let i = 0; i < target.length / 2; i++) {
@@ -140,8 +161,8 @@ export async function speech(config, text, signal) {
     });
     const part = (await response.json()).candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
     if (!part) throw new Error('Gemini returned no synthesized audio.');
-    const rate = Number(part.mimeType?.match(/rate=(\d+)/)?.[1]) || 24000;
-    return { mime: 'audio/wav', data: wav(Buffer.from(part.data, 'base64'), rate).toString('base64') };
+    const bytes = Buffer.from(part.data, 'base64'), sound = geminiPcm(bytes, Number(part.mimeType?.match(/rate=(\d+)/)?.[1]) || 24000);
+    return { mime: 'audio/wav', data: (sound ? wav(sound.pcm, sound.rate) : bytes).toString('base64') };
   } else if (service === 'piper') {
     response = await http(endpoint(url, ''), { method: 'POST', signal, headers: { 'content-type': 'application/json', ...bearer(key) }, body: JSON.stringify({ text }) });
   } else {

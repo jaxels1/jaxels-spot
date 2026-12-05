@@ -4,11 +4,15 @@ jaxels normally uses Gemini to hear you, think and speak. With a home server set
 by itself when the internet is down, or when Gemini fails or runs out of quota, and goes back to Gemini a minute
 later (15 minutes after a quota error). Nothing to press.
 
+A switch decides this: **Auto** (the above), **Local** (always the home server, even when Gemini works) or **Cloud**
+(never the home server). It is in the Spot's pull-down menu, under Settings and Power, and in the settings page under
+Connections, Home server. Web searches still go out to the internet on Local.
+
 The home server runs three free programs, all on the CPU (no GPU needed):
 
 | Part | Program | Port |
 |---|---|---|
-| Thinking | Ollama with `qwen3:8b` | 11434 |
+| Thinking | Ollama with `granite4:tiny-h` | 11434 |
 | Hearing | Speaches (Whisper) with `Systran/faster-distil-whisper-small.en` | 8000 |
 | Voice | Kokoro, voice `am_michael` | 8880 |
 
@@ -18,7 +22,7 @@ Setup needs the internet once, to download the programs and models (a few GB).
 ## On Proxmox: a container for it
 
 Give it its own container (LXC), next to whatever else the host runs. A container's memory is a limit, not a
-reservation, so it only uses what the models need (about 8–9 GB with `qwen3:8b` loaded).
+reservation, so it only uses what the models need (about 6–7 GB with `granite4:tiny-h` loaded).
 
 1. In the Proxmox web page, on the host's `local` storage: **CT Templates → Templates → debian-12-standard → Download**.
 2. **Create CT**: hostname `jaxels-home`, unprivileged, the Debian 12 template, disk 30 GB, 4 cores, memory 10240 MB,
@@ -47,7 +51,7 @@ reservation, so it only uses what the models need (about 8–9 GB with `qwen3:8b
 2. Download the two models (once):
 
    ```sh
-   docker compose exec ollama ollama pull qwen3:8b
+   docker compose exec ollama ollama pull granite4:tiny-h
    curl -X POST http://localhost:8000/v1/models/Systran/faster-distil-whisper-small.en
    ```
 
@@ -80,9 +84,10 @@ reservation, so it only uses what the models need (about 8–9 GB with `qwen3:8b
 
 - **Voice:** any Kokoro voice. Male: `am_michael`, `am_adam`, `am_onyx`, `am_puck`, `am_echo`, `am_eric`, `am_liam`, `am_fenrir`.
   Female: `af_heart`, `af_bella`, `af_nicole`, `af_sky`. British: `bm_george`, `bm_lewis`, `bf_emma`.
-- **Thinking model:** `qwen3:8b` (about 6 GB of RAM while loaded) is the smartest that fits next to a Minecraft server
-  on 16 GB. `qwen3:4b-instruct-2507-q4_K_M` (about 3.5 GB) answers about twice as fast and is a little less smart; pull it like the
-  first one and enter it under Models.
+- **Thinking model:** `granite4:tiny-h` (about 4 GB of RAM while loaded) is a mixture of experts: it uses only about
+  1B of its 7B weights per word, so on a CPU it answers in about a second once warm, and calls jaxels' tools reliably.
+  It is a small model, though, and sometimes slips on simple sums. `qwen3:8b` (about 6 GB) is smarter but answers
+  about five times slower; pull it like the first one and enter it under Models.
 - To use the home server's voice all the time (not only as a backup), choose Voice, Speech service, LAN Kokoro, with
   `http://<server address>:8880/v1`.
 

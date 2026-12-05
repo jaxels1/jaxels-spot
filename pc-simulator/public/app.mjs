@@ -139,12 +139,7 @@ function displayExpression(spec, duration, { action, value, name, agent = false,
   lease.show({ duration: ms, speechAware: agent });
 }
 function useStandardFace() { lease.clear(); shown = null; updateFace(true); }
-function setMode(mode) {
-  if (mode !== 'idle') lastInteraction = performance.now();
-  serviceState = mode; updateFace();
-  // From the question to the end of the answer the speaker output stays awake (no static between sentences on the Spot).
-  audio.stayAwake(mode !== 'idle');
-}
+function setMode(mode) { if (mode !== 'idle') lastInteraction = performance.now(); serviceState = mode; updateFace(); }
 
 function showScheduledTimer(items) {
   const now = Date.now();
@@ -631,6 +626,8 @@ if (spot) setTimeout(handOff, 15000);
 $('quick-menu').onclick = () => openQuick(!quickOpen);
 $('radial').addEventListener('pointerdown', quickIdle);
 $('radial').addEventListener('click', (event) => {
+  const brain = event.target.closest('[data-brain]')?.dataset.brain;
+  if (brain) { void setBrain(brain); return; }
   const action = event.target.closest('[data-quick]')?.dataset.quick;
   // A tap on the empty face around the controls closes the menu.
   if (!action) { if (!event.target.closest('.tile')) openQuick(false); return; }
@@ -675,10 +672,26 @@ function showLevel(element) {
   element.setAttribute('aria-valuetext', `${Math.round(value)}%`);
   element.classList.toggle('covered', value > 22);
 }
+// The thinking switch: Auto uses the cloud with the home server as backup, Local always the home server, Cloud never it.
+// The settings page can change it too, so the menu asks the brain for the current choice each time it shows.
+function showBrain() {
+  const use = state.settings?.homeServer?.use || 'auto';
+  radial.querySelectorAll('[data-brain]').forEach((button) => button.setAttribute('aria-checked', String(button.dataset.brain === use)));
+}
+async function setBrain(use) {
+  if (use === 'local' && !state.settings?.homeServer?.url) { note('Set the home server’s address in Settings first.', true); return; }
+  try {
+    const { settings } = await api('settings', { homeServer: { use } });
+    state.settings = settings; showBrain();
+    note({ auto: 'Auto: the cloud, with the home server as backup.', local: 'Local: every answer comes from the home server.', cloud: 'Cloud: the home server is not used.' }[use]);
+  } catch (error) { note(error.message, true); }
+}
 function syncControls() {
   const pressed = { mute: muted, night, camera: privateCamera };
   for (const [name, on] of Object.entries(pressed)) radial.querySelector(`[data-quick=${name}]`).setAttribute('aria-pressed', String(on));
   radial.querySelectorAll('[data-slider]').forEach(showLevel);
+  showBrain();
+  void api('state').then(({ settings }) => { if (settings) { state.settings = settings; showBrain(); } }).catch(() => {});
 }
 radial.querySelectorAll('[data-slider]').forEach((element) => {
   const slider = sliders[element.dataset.slider];

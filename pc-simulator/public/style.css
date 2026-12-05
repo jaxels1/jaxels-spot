@@ -67,12 +67,13 @@ button:disabled { opacity: .65; cursor: default; }
   opacity: clamp(0, calc((var(--menu-progress, 0) - .3 - var(--i, 0) * .07) * 2.6), 1);
   border: calc(1 * var(--u)) solid rgba(158,226,240,.13); background: rgba(6,16,20,.58); color: #bcf6ff; }
 /* where each tile sits in the shield, in display units (--i is its turn in the reveal) */
-#radial .cc-block { --x: 114; --y: 98; --w: 112; --h: 112; --i: 0; }
-#radial [data-slider="brightness"] { --x: 238; --y: 98; --w: 56; --h: 112; --i: 1; }
-#radial [data-slider="volume"] { --x: 306; --y: 98; --w: 56; --h: 112; --i: 2; }
-#radial .cc-pill[data-quick="settings"] { --x: 136; --y: 220; --w: 100; --h: 46; --i: 3; }
-#radial .cc-pill[data-quick="reboot"], #radial .cc-pill[data-quick="power"] { --x: 244; --y: 220; --w: 100; --h: 46; --i: 4; }
-#radial .cc-close { --x: 218; --y: 280; --w: 44; --h: 44; --i: 5; }
+#radial .cc-block { --x: 114; --y: 90; --w: 112; --h: 112; --i: 0; }
+#radial [data-slider="brightness"] { --x: 238; --y: 90; --w: 56; --h: 112; --i: 1; }
+#radial [data-slider="volume"] { --x: 306; --y: 90; --w: 56; --h: 112; --i: 2; }
+#radial .cc-pill[data-quick="settings"] { --x: 136; --y: 210; --w: 100; --h: 46; --i: 3; }
+#radial .cc-pill[data-quick="reboot"], #radial .cc-pill[data-quick="power"] { --x: 244; --y: 210; --w: 100; --h: 46; --i: 4; }
+#radial .cc-brain { --x: 150; --y: 264; --w: 180; --h: 34; --i: 5; }
+#radial .cc-close { --x: 220; --y: 305; --w: 40; --h: 40; --i: 6; }
 #power .cc-row { --x: 130; --w: 220; --h: 46; }
 #power [data-power="sleep"] { --y: 84; --i: 0; }
 #power [data-power="restart"] { --y: 136; --i: 1; }
@@ -107,6 +108,11 @@ html:not(.spot) .bezel > :is(iframe, canvas, .radial) { filter: brightness(var(-
 .cc-pill:hover, .cc-row:hover { background: rgba(32,56,64,.8); }
 .cc-row.danger { color: #ffc3c8; } .cc-row.danger svg { color: #f0868f; }
 .cc-close { border-radius: 50%; display: grid; place-items: center; background: rgba(6,16,20,.4); }
+/* the thinking switch: Auto (cloud, home server as backup) / Local (always the home server) / Cloud (never it) */
+.cc-brain { border-radius: calc(17 * var(--u)); display: grid; grid-template-columns: repeat(3, 1fr); gap: calc(2 * var(--u)); padding: calc(3 * var(--u)); }
+.cc-brain button { border: 0; border-radius: calc(14 * var(--u)); background: transparent; color: #bcf6ff; font-size: calc(13 * var(--u)); font-weight: 600; }
+.cc-brain button:hover { background: rgba(32,56,64,.8); }
+.cc-brain [aria-checked="true"], .cc-brain [aria-checked="true"]:hover { background: var(--cyan); color: #082630; }
 .cc-close svg { width: 52%; height: 52%; }
 html:not(.spot) .spot-only, html.spot .pc-only { display: none; }
 .device-info, .environment { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

@@ -12,7 +12,7 @@ import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
 import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
 import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
-import { checkHome, cloudTrouble, homeBase, homeParts, rest, withHome } from './lib/home-server.mjs';
+import { checkHome, cloudTrouble, homeOn, homeParts, rest, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
 
 const port = Number(process.env.JAXELS_PORT || 8080);
@@ -171,7 +171,7 @@ async function turn(session, input) {
     const sayWith = voice;
     const synthesis = speech(sayWith, spoken, signal).catch((error) => {
       // A cloud voice that fails mid-reply hands this and later sentences to the home server's voice.
-      if (signal.aborted || !homeBase(saved) || sayWith.atHome?.tts || !cloudTrouble(error)) throw error;
+      if (signal.aborted || !homeOn(saved) || sayWith.atHome?.tts || !cloudTrouble(error)) throw error;
       rest('tts', error); voice = withHome(voice, { tts: true });
       emit('log', { text: `Speech · ${message(error)} · using the home server` });
       return speech(voice, spoken, signal);
@@ -256,11 +256,17 @@ async function turn(session, input) {
     else {
       const signature = `${provider.name}:${provider.model}:${provider.api || ''}`;
       if (session.historyKey !== signature) { session.history = []; session.historyKey = signature; }
+      // A model on a home server's CPU re-reads its prompt from the first thing that changed (about a minute for jaxels'
+      // instructions and tools). The time changes every turn, so for Ollama it rides with the question, after the
+      // instructions and tool list, which then stay the same and are not read again: answers in seconds. It comes as a
+      // note of its own before the question (small models copy it into their answers when it is part of the question).
+      const clock = `Local date and time: ${new Date().toString()}.`, local = provider.name === 'ollama';
       const question = direct
         ? { role: 'user', text: 'Answer what I say in this recording.', audio: { mime: 'audio/wav', data: recording } }
         : { role: 'user', text };
-      const history = [...session.history, question];
-      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. Local date and time: ${new Date().toString()}.`;
+      const timeNote = local ? { role: 'user', text: `(${clock} Not a question: no reply needed.)` } : null;
+      const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
+      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
         const result = await complete(provider, history, system, toolsFor(config), delta, thinking.signal)
           .catch((error) => { error.part ??= 'chat'; throw error; });
@@ -300,7 +306,7 @@ async function turn(session, input) {
     // Up to two switches: a turn can lose its hearing and then its thinking to the same outage.
     for (let attempt = 0; ; attempt++) try { await run(); break; } catch (error) {
       const trouble = unheard || error;
-      if (attempt >= 2 || signal.aborted || visible || !homeBase(saved) || !cloudTrouble(trouble)) throw trouble;
+      if (attempt >= 2 || signal.aborted || visible || !homeOn(saved) || !cloudTrouble(trouble)) throw trouble;
       // Nothing was shown or said yet: run the turn again on the home server for the part that failed. An answer
       // from Gemini's recording also needs Gemini's hearing, so both move together.
       const part = trouble.part || (input.audio && !text ? 'stt' : 'chat');

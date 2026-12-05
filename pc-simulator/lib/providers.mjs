@@ -116,7 +116,9 @@ async function compatible(p, history, system, tools, emit, signal) {
   const calls = [];
   for await (const chunk of streamEvents(response, local ? 'lines' : 'sse')) {
     const update = local ? chunk.message : chunk.choices?.[0]?.delta;
-    if (typeof update?.content === 'string') { text += update.content; emit(update.content); }
+    // Small home models write markdown even when told not to; its marks would be read out or shown.
+    const words = typeof update?.content === 'string' && (local ? update.content.replace(/[*#`]+/g, '') : update.content);
+    if (words) { text += words; emit(words); }
     for (const [index, delta] of (update?.tool_calls || []).entries()) {
       const prev = local ? null : calls[delta.index ?? index];
       const call = {

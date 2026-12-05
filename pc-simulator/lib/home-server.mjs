@@ -2,6 +2,8 @@
 // and Kokoro (speaking), all on their standard ports. jaxels uses the cloud services you chose while they work, and
 // switches to the home server on its own when the internet is down, or when a cloud service fails or runs out of
 // quota. It tries the cloud again a minute later (15 minutes after a quota error).
+// The switch (settings, home server; on the Spot also the quick menu) can also say Local: always the home server; or
+// Cloud: never.
 import { lookup } from 'node:dns/promises';
 
 export const HOME_PORTS = { chat: 11434, stt: 8000, tts: 8880 };
@@ -21,6 +23,11 @@ export function homeBase(config) {
     const url = new URL(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
     return `${url.protocol}//${url.hostname}`;
   } catch { return ''; }
+}
+
+/** The home server's address when jaxels may use it: '' when none is set or the switch says Cloud. */
+export function homeOn(config) {
+  return config.homeServer?.use === 'cloud' ? '' : homeBase(config);
 }
 
 /** config with the chosen parts (chat, stt, tts) served by the home server instead. */
@@ -66,9 +73,11 @@ export async function cloudReachable(resolve = lookup) {
 
 /** Which cloud parts of this config go to the home server for this turn (null when there is no home server). */
 export async function homeParts(config, voiceService = config.tts.service) {
-  if (!homeBase(config)) return null;
+  if (!homeOn(config)) return null;
   const cloud = { chat: CLOUD_CHAT.has(config.provider), stt: CLOUD_STT.has(config.stt.service), tts: CLOUD_TTS.has(voiceService) };
   if (!cloud.chat && !cloud.stt && !cloud.tts) return null;
+  // Local: every cloud part goes home, whether or not the cloud works.
+  if (config.homeServer.use === 'local') return cloud;
   const online = await cloudReachable();
   const now = Date.now(), parts = {};
   for (const part of ['chat', 'stt', 'tts']) parts[part] = cloud[part] && (!online || now < resting[part]);

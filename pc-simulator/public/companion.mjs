@@ -114,9 +114,17 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   action($('clear-key'), async () => { await saveConnection(true); note('Stored key removed.', false, 'connection-result'); }, 'connection-result');
 
   // The home server: one address; the models have defaults, so most people only enter the address.
-  const saveHomeServer = () => save({ homeServer: { url: value('home-server-url'), voice: value('home-server-voice'),
+  const saveHomeServer = () => save({ homeServer: { use: value('home-server-use'), url: value('home-server-url'), voice: value('home-server-voice'),
     chatModel: value('home-server-chat'), speechModel: value('home-server-speech') } });
   form('home-server-form', async () => { await saveHomeServer(); note('Home server saved.', false, 'home-server-result'); }, 'home-server-result');
+  // The Auto / Local / Cloud switch takes effect as soon as it changes, like a switch.
+  $('home-server-use').addEventListener('change', async () => {
+    try {
+      await save({ homeServer: { use: value('home-server-use') } });
+      const said = { auto: 'Auto: the cloud, with the home server as backup.', local: 'Local: every turn uses the home server.', cloud: 'Cloud: the home server is not used.' };
+      note(said[value('home-server-use')], false, 'home-server-result');
+    } catch (error) { note(error.message, true, 'home-server-result'); }
+  });
   action($('check-home-server'), async () => {
     note('Checking the home server…', false, 'home-server-result');
     await saveHomeServer();
@@ -326,7 +334,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     const values = { 'stt-service': c.stt.service, 'stt-model': c.stt.model, 'stt-url': c.stt.url, 'tts-service': c.tts.service,
       'tts-model': c.tts.model, 'tts-url': c.tts.url, 'tts-voice': c.tts.voice, personality: c.personality, 'wake-phrase': c.wakePhrase,
       language: c.language, vad: c.vad, 'vosk-model': c.offline.model, 'vosk-python': c.offline.python,
-      'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel,
+      'home-server-use': c.homeServer.use, 'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel,
       'home-server-speech': c.homeServer.speechModel };
     for (const [id, setting] of Object.entries(values)) $(id).value = setting;
     $('pop-gate').checked = c.popGate;

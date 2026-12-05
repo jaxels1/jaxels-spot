@@ -70,23 +70,43 @@ The first version of the clock check believed the router's block page and would 
 the set-time permission. It now accepts only an empty 204 reply with a date between November 2026 and 20 years
 later.
 
-### 8. A burst of static in the middle of an answer (0.1.9)
-**Seen:** "What's the time?" gave "Let me check the time", then loud static, then "It's 12:11 PM".
-**Cause:** to stop the Spot's amplifier hissing, jaxels puts its audio output to sleep 1.5 s after the last sound. Looking
-the time up took longer than that, so the output slept between the two sentences, and switching the amplifier back
-on for the second one made the static. The clips themselves were clean.
-**Fix:** during an answer, the output stays awake through pauses (up to 8 s of silence), then sleeps 1.5 s after the
-answer is done. An answer that never finishes still lets it sleep after 8 s, so it cannot be left hissing.
-**Checked:** `work/verify-audio-awake.cjs` (fails on the old code); `work/verify-spot-mode.cjs` still requires the audio
-to sleep when idle.
+### 8. Two bursts of static after every sentence (0.1.10)
+**Seen:** "What's the time?" gave "Let me check the time", static, "It's 12:11 PM", static. Right after each
+sentence, two bursts.
+**Cause:** a change on Gemini's side. Its voice used to arrive as bare audio samples, which jaxels wraps in a WAV file.
+It now arrives as a complete WAV file with a signed C2PA "content credentials" block (Google's tag marking the audio as
+AI-made) after the sound. jaxels wrapped that whole file again as if it were sound, so the Spot played Gemini's header
+(a click) and the 7.7 KB credentials block (two loud bursts, split by a run of zeros inside it). Found by keeping a
+copy of a real clip on the Spot and reading its last second: silence after the last word, then 0.17 s at full scale
+that decoded as text: C2PA, Google LLC, a certificate.
+**Fix:** jaxels recognises a WAV reply and keeps only its sound (the "data" chunk) and its rate. Bare audio passes
+through as before.
+**Checked:** the real clip from the Spot comes out clean; `work/verify-voice-batch.mjs` now has a fake Gemini that
+answers the new way and requires nothing but the sound to reach the page (fails on the old code).
+**Note:** 0.1.9 guessed wrong, keeping the speaker awake through pauses in an answer. That fixed nothing (the static
+was in the audio) and could hiss for up to 8 s, so 0.1.10 undoes it.
+
+### 9. The home server's answers took a minute, and read out the time and formatting marks
+**Seen:** with the home server answering, every question took about a minute. With the faster `granite4:tiny-h`,
+answers ended with "(Local date and time: ...)" and contained `**` marks.
+**Cause:** the time was part of the instructions, so they changed every turn and a CPU model re-read all of them
+(about 2,000 words with the tool list). Moving the time into the question fixed the speed, but small models copied it
+into their answers. They also write markdown even when told not to.
+**Fix:** for the home server, the time now comes as a short note of its own just before each question. The
+instructions and earlier turns stay exactly the same from turn to turn, so only the new part is read. Markdown marks
+are taken out of home answers before they are shown or spoken. The home model is now `granite4:tiny-h`, a mixture of
+experts that uses about 1B of its 7B weights per word.
+**Result on the home server:** qwen3:8b took about 3.5 s to start answering (15 s for a timer). granite4:tiny-h takes
+0.6 to 2.7 s (2.4 s for a timer, set correctly). The first answer after a restart still takes about 50 s. Granite
+sometimes gets simple sums wrong.
+**Checked:** `work/verify-home-switch.mjs` requires each turn to resend the previous one unchanged, the time as its
+own note, and no `**` reaching the page or Kokoro.
 
 ## Found, not fixed in jaxels (outside it)
 
 - **The router blocks the Spot.** Every plain web request from the Spot gets the router's "paused" block page, and
   secure requests time out. Until the Spot is unpaused in the router's app, Gemini cannot work on it. It also blocks
   NTP for the Spot.
-- **The home server container does not exist yet.** `setup-proxmox.sh` must be run once in the Proxmox host's Shell
-  (it needs the internet). Then enter the address it prints in jaxels' settings, under Connections, Home server.
 - **The Spot's WebView uses a lot of CPU just drawing the eyes** (about one core at rest). Worth a later pass:
   skip redrawing when nothing moves (the open menu, a settled ring).
 
