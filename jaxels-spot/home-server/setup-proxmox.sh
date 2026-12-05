@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# jaxels home server on Proxmox: creates a container named "spot" with everything the Echo Spot falls back to when the
+# internet is down or Gemini is out of quota:
+#   Thinking  Ollama + qwen3:8b                              port 11434
+#   Hearing   Speaches (Whisper) + faster-distil-whisper-small.en   port 8000
+#   Voice     Kokoro (voice am_michael)                      port 8880
+#
+# Run it as root in the Proxmox host's Shell (web page: the host, then Shell). It needs internet access while it
+# runs (a few GB of downloads). Running it again reuses the "spot" container and only fills in what is missing.
+#
+# Options (environment variables): CORES (default 6), MEMORY in MB (default 12288), DISK in GB (default 40),
+# MODEL (default qwen3:8b), STORAGE (default: local-lvm if present, else local), BRIDGE (default vmbr0).
+set -euo pipefail
+
+CORES=${CORES:-6}
+MEMORY=${MEMORY:-12288}
+DISK=${DISK:-40}
+MODEL=${MODEL:-qwen3:8b}
+WHISPER=${WHISPER:-Systran/faster-distil-whisper-small.en}
+BRIDGE=${BRIDGE:-vmbr0}
+NAME=spot
+
+say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+die() { printf '\n\033[1;31mStopped: %s\033[0m\n' "$*" >&2; exit 1; }
+
+command -v pct >/dev/null || die "run this in the Proxmox host's Shell (pct was not found)."
+[ "$(id -u)" = 0 ] || die "run this as root."
+getent hosts deb.debian.org >/dev/null || die "this network has no internet right now. Try again when it does."
+
+# ---- the container -----------------------------------------------------------------------------------------
+ID=$(pct list | awk -v name="$NAME" 'NR > 1 && $NF == name { print $1; exit }')
+if [ -n "$ID" ]; then
+  say "Using the existing container $ID ($NAME)"
+else
+  if [ -z "${STORAGE:-}" ]; then
+    if pvesm status | awk 'NR > 1 { print $1 }' | grep -qx local-lvm; then STORAGE=local-lvm; else STORAGE=local; fi
+  fi
+  say "Finding the Debian 12 template"
+  pveam update >/dev/null
+  TEMPLATE=$(pveam available --section system | awk '{ print $2 }' | grep '^debian-12-standard' | sort -V | tail -n 1)
+  [ -n "$TEMPLATE" ] || die "no Debian 12 template is offered."
+  pveam list local | grep -q "$TEMPLATE" || pveam download local "$TEMPLATE"
+  ID=$(pvesh get /cluster/nextid)
+  say "Creating container $ID ($NAME): $CORES cores, $MEMORY MB memory, $DISK GB disk on $STORAGE"
+  pct create "$ID" "local:vztmpl/$TEMPLATE" --hostname "$NAME" --cores "$CORES" --memory "$MEMORY" --swap 2048 \
+    --rootfs "$STORAGE:$DISK" --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" --unprivileged 1 --features nesting=1,keyctl=1 \
+    --onboot 1 --description "jaxels: thinking, hearing and voice for the Echo Spot"
+fi
+pct status "$ID" | grep -q running || pct start "$ID"
+
+say "Waiting for the container's network"
+for _ in $(seq 1 60); do pct exec "$ID" -- getent hosts deb.debian.org >/dev/null 2>&1 && break; sleep 2; done
+pct exec "$ID" -- getent hosts deb.debian.org >/dev/null 2>&1 || die "the container did not get internet access (check $BRIDGE and DHCP)."
+
+# ---- Docker and the three services -------------------------------------------------------------------------
+say "Installing Docker in the container"
+pct exec "$ID" -- bash -c 'export DEBIAN_FRONTEND=noninteractive; command -v docker-compose >/dev/null || { apt-get update -q && apt-get install -y -q docker.io docker-compose curl; }'
+
+say "Writing /opt/jaxels/compose.yaml"
+COMPOSE=$(mktemp)
+cat > "$COMPOSE" <<'YAML'
+# jaxels home server (written by setup-proxmox.sh)
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["11434:11434"]
+    environment:
+      OLLAMA_KEEP_ALIVE: 24h
+      OLLAMA_CONTEXT_LENGTH: 8192
+    volumes: [ollama:/root/.ollama]
+    restart: unless-stopped
+  whisper:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    ports: ["8000:8000"]
+    volumes: [whisper:/home/ubuntu/.cache/huggingface/hub]
+    restart: unless-stopped
+  kokoro:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
+    ports: ["8880:8880"]
+    restart: unless-stopped
+volumes:
+  ollama:
+  whisper:
+YAML
+pct exec "$ID" -- mkdir -p /opt/jaxels
+pct push "$ID" "$COMPOSE" /opt/jaxels/compose.yaml
+rm -f "$COMPOSE"
+
+say "Downloading and starting Ollama, Whisper and Kokoro (a few GB, this takes a while)"
+pct exec "$ID" -- bash -c 'cd /opt/jaxels && docker-compose pull && docker-compose up -d'
+
+wait_for() { # url, name
+  for _ in $(seq 1 90); do pct exec "$ID" -- curl -fsS -o /dev/null "$1" 2>/dev/null && return 0; sleep 2; done
+  die "$2 did not start. Look with: pct exec $ID -- docker-compose -f /opt/jaxels/compose.yaml logs"
+}
+wait_for http://localhost:11434/api/tags Ollama
+wait_for http://localhost:8000/v1/models Whisper
+wait_for http://localhost:8880/health Kokoro
+
+say "Downloading the thinking model $MODEL"
+pct exec "$ID" -- bash -c "cd /opt/jaxels && docker-compose exec -T ollama ollama pull '$MODEL'"
+
+say "Downloading the hearing model $WHISPER"
+pct exec "$ID" -- curl -fsS -X POST "http://localhost:8000/v1/models/$WHISPER" >/dev/null \
+  || echo "  (could not download $WHISPER through the API; jaxels' Check home server button will say if it is missing)"
+
+# ---- done ---------------------------------------------------------------------------------------------------
+ADDRESS=$(pct exec "$ID" -- hostname -I | awk '{ print $1 }')
+say "Done. Container $ID ($NAME) is at $ADDRESS"
+cat <<EOF
+
+  On your phone, open jaxels' settings -> Connections -> Home server:
+    Address:  $ADDRESS
+  Save, then press "Check home server". It should say Thinking, Hearing and Voice are ready.
+
+  The container starts by itself when Proxmox starts. Tip: give it a fixed address in your router
+  (DHCP reservation) so jaxels can always find it.
+EOF

@@ -127,6 +127,18 @@
           <div class="actions span-2"><button class="primary" type="submit">Save connection</button><button id="test-connection" type="button" class="secondary">Test and load models</button><button id="clear-key" type="button" class="text-button" hidden>Remove stored key</button></div>
           <p id="connection-result" class="span-2 field-note" role="status"></p>
         </form>
+        <form id="home-server-form" class="form-grid">
+          <h3 class="span-2">Home server</h3>
+          <p class="span-2 field-note">When the internet is down or Gemini is out of quota, jaxels uses the home server for hearing, thinking and its voice, then goes back on its own.</p>
+          <label>Address<input id="home-server-url" inputmode="url" placeholder="192.168.1.20" autocomplete="off"></label>
+          <label>Voice<input id="home-server-voice" placeholder="am_michael"></label>
+          <details class="span-2"><summary>Models</summary>
+            <div class="form-grid"><label>Thinking model (Ollama)<input id="home-server-chat" placeholder="qwen2.5:3b"></label>
+            <label>Hearing model (Whisper)<input id="home-server-speech" placeholder="Systran/faster-distil-whisper-small.en"></label></div>
+          </details>
+          <div class="actions span-2"><button class="primary" type="submit">Save home server</button><button id="check-home-server" type="button" class="secondary">Check home server</button></div>
+          <p id="home-server-result" class="span-2 field-note" role="status"></p>
+        </form>
       </section>
 
       <section id="voice-panel" class="panel" role="tabpanel" aria-labelledby="voice-tab" hidden>

@@ -2,7 +2,10 @@ package com.jaxels.spot;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.AudioManager;
@@ -63,6 +66,7 @@ public final class HomeActivity extends Activity {
         getWindow().setDecorFitsSystemWindows(false);
         audio = getSystemService(AudioManager.class);
         stayAwake();
+        registerReceiver(zoneChanged, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED));
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -296,8 +300,19 @@ public final class HomeActivity extends Activity {
     @Override protected void onResume() { super.onResume(); SystemUi.lock(this, true); hideSystemBars(); if (pageLoaded) sendVolume(false); }
     @Override protected void onPause() { super.onPause(); SystemUi.lock(this, false); }
 
+    /**
+     * The page keeps the time zone it started with, so a new time zone reloads it. The brain restarts
+     * on its own for the same change; the reload waits a few seconds for it.
+     */
+    private final BroadcastReceiver zoneChanged = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            ui.postDelayed(() -> { if (web != null && !isDestroyed()) web.loadUrl(PAGE); }, 4000);
+        }
+    };
+
     @Override
     protected void onDestroy() {
+        try { unregisterReceiver(zoneChanged); } catch (IllegalArgumentException ignored) { }
         ui.removeCallbacksAndMessages(null);
         if (bridge != null) bridge.close();
         if (web != null) { web.destroy(); web = null; }

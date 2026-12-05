@@ -12,6 +12,7 @@ import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
 import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
 import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
+import { checkHome, cloudTrouble, homeBase, homeParts, rest, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
 
 const port = Number(process.env.JAXELS_PORT || 8080);
@@ -142,26 +143,39 @@ async function turn(session, input) {
   session.turn?.abort();
   const aborter = new AbortController(); session.turn = aborter;
   const signal = aborter.signal, turnId = string(input.turn, 60) || crypto.randomUUID();
-  const config = store.config, started = performance.now();
-  let hasSearchAnswer = false;
+  const saved = store.config, started = performance.now();
+  let hasSearchAnswer = false, visible = false, echoed = '';
   const emit = (type, data = {}) => {
     if (signal.aborted) return;
+    if (['delta', 'audio', 'speak'].includes(type)) visible = true;
     send(session, type, { ...data, turn: turnId });
     if (type === 'search_result') { hasSearchAnswer = true; pipeline.append(data.answer); }
   };
   const metric = (label) => emit('metric', { label, ms: Math.round(performance.now() - started) });
   const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal);
   let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true;
-  const voiced = input.speak !== false && config.tts.service !== 'off';
+  const voiced = input.speak !== false && saved.tts.service !== 'off';
   // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
-  const voice = input.voice === 'gemini' && config.tts.service === 'browser' && config.providers.gemini.key
-    ? { ...config, tts: { ...config.tts, service: 'gemini', model: '', voice: '', key: '' } } : config;
+  const asked = input.voice === 'gemini' && saved.tts.service === 'browser' && saved.providers.gemini.key
+    ? { ...saved, tts: { ...saved.tts, service: 'gemini', model: '', voice: '', key: '' } } : saved;
+  // With a home server set, parts the cloud cannot serve right now (no internet, an outage, no quota) go to it.
+  const atHome = await homeParts(asked);
+  let config = atHome ? withHome(asked, atHome) : asked;
+  if (atHome && Object.values(atHome).some(Boolean)) emit('log', { text: `Home server · ${Object.keys(atHome).filter((part) => atHome[part]).join(', ')}` });
+  let voice = config;
   let voiceFailed = false, batch = [];
   const say = (sentence) => {
     // Cues ride inside their sentence so the face acts them as the words are heard; the voice never reads them.
     const spoken = sentence.replace(CUE_PATTERN, ' ').replace(/\s+/g, ' ').trim();
     if (!spoken) { playQueue = playQueue.then(() => { if (!signal.aborted) emit('speak', { text: sentence }); }); return; }
-    const synthesis = speech(voice, spoken, signal).then((audio) => ({ audio }), (error) => ({ error }));
+    const sayWith = voice;
+    const synthesis = speech(sayWith, spoken, signal).catch((error) => {
+      // A cloud voice that fails mid-reply hands this and later sentences to the home server's voice.
+      if (signal.aborted || !homeBase(saved) || sayWith.atHome?.tts || !cloudTrouble(error)) throw error;
+      rest('tts', error); voice = withHome(voice, { tts: true });
+      emit('log', { text: `Speech · ${message(error)} · using the home server` });
+      return speech(voice, spoken, signal);
+    }).then((audio) => ({ audio }), (error) => ({ error }));
     playQueue = playQueue.then(async () => {
       const result = await synthesis;
       if (signal.aborted) return;
@@ -176,11 +190,11 @@ async function turn(session, input) {
   };
   // Gemini's voice is metered per request. The first sentence still goes out alone so jaxels starts talking quickly;
   // the rest of each stretch of speech goes out as one request, not one per sentence.
-  const batched = voice.tts.service === 'gemini';
+  const batched = () => voice.tts.service === 'gemini';
   let spokeFirst = false;
   const pipeline = sentenceQueue((sentence) => {
     if (!voiced) return;
-    if (!batched || !spokeFirst) { spokeFirst = true; say(sentence); } else batch.push(sentence);
+    if (!batched() || !spokeFirst) { spokeFirst = true; say(sentence); } else batch.push(sentence);
   });
   const speakNow = () => {
     cues.finish(); pipeline.finish();
@@ -205,11 +219,14 @@ async function turn(session, input) {
   let held = null;
   const delta = (value) => { if (!value || signal.aborted) return; if (held) held.push(value); else cues.push(value); };
   // The model's own requests stop when the turn stops, or early when the recording turns out to hold no words.
-  const thinking = new AbortController();
-  signal.addEventListener('abort', () => thinking.abort(), { once: true });
-  let unheard = null;
+  let thinking, unheard;
 
-  try {
+  // One try at the turn with the current config. If the cloud fails before anything was shown or said, it runs again
+  // with the failing parts on the home server (see the catch below).
+  const run = async () => {
+    held = null; unheard = null; thinking = new AbortController();
+    if (signal.aborted) return;
+    signal.addEventListener('abort', () => thinking.abort(), { once: true });
     const provider = getProvider(config);
     // With Gemini both answering and writing down the words, both start from the recording at once, so the answer
     // no longer waits about 3 s for the transcript. The transcript still shows first, and it is what history keeps.
@@ -217,7 +234,8 @@ async function turn(session, input) {
     let words = Promise.resolve(text), recording = null;
     if (input.audio) {
       emit('state', { state: 'listening' });
-      words = transcribe(config, input.audio, signal).then((heard) => { metric('Transcription'); return string(heard, 4000); });
+      words = transcribe(config, input.audio, signal).then((heard) => { metric('Transcription'); return string(heard, 4000); },
+        (error) => { error.part = direct ? 'heard' : 'stt'; throw error; });
       if (direct) { recording = recordingWav(input.audio); held = []; words.catch(() => {}); }
       else text = await words;
     }
@@ -226,7 +244,9 @@ async function turn(session, input) {
       text = await words;
       if (!text) throw new Error('No words were recognized. Try speaking closer to the microphone.');
       if (signal.aborted) return false;
-      emit('transcript', { text, side: 'user' }); emit('state', { state: 'thinking' });
+      // A retry on the home server does not repeat what you said.
+      if (text !== echoed) { echoed = text; emit('transcript', { text, side: 'user' }); }
+      emit('state', { state: 'thinking' });
       if (held) { const waiting = held; held = null; for (const value of waiting) cues.push(value); }
       return true;
     };
@@ -236,13 +256,14 @@ async function turn(session, input) {
     else {
       const signature = `${provider.name}:${provider.model}:${provider.api || ''}`;
       if (session.historyKey !== signature) { session.history = []; session.historyKey = signature; }
-      const asked = direct
+      const question = direct
         ? { role: 'user', text: 'Answer what I say in this recording.', audio: { mime: 'audio/wav', data: recording } }
         : { role: 'user', text };
-      const history = [...session.history, asked];
+      const history = [...session.history, question];
       const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. Local date and time: ${new Date().toString()}.`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
-        const result = await complete(provider, history, system, toolsFor(config), delta, thinking.signal);
+        const result = await complete(provider, history, system, toolsFor(config), delta, thinking.signal)
+          .catch((error) => { error.part ??= 'chat'; throw error; });
         // Nothing is said or done until the words are known.
         if (hearing && !(await hearing)) break;
         history.push(result);
@@ -264,7 +285,7 @@ async function turn(session, input) {
       }
       if (hearing && !(await hearing)) { if (unheard) throw unheard; return; }
       // History keeps the words, not the recording.
-      if (direct) history[history.indexOf(asked)] = { role: 'user', text };
+      if (direct) history[history.indexOf(question)] = { role: 'user', text };
       if (!signal.aborted) {
         const start = Math.max(0, history.length - 35);
         const nextUser = history.findIndex((item, index) => index >= start && item.role === 'user');
@@ -273,7 +294,23 @@ async function turn(session, input) {
     }
     speakNow(); await playQueue;
     metric('Turn complete'); emit('done', {});
-  } catch (error) { emit('error', { message: message(unheard || error) }); }
+  };
+
+  try {
+    // Up to two switches: a turn can lose its hearing and then its thinking to the same outage.
+    for (let attempt = 0; ; attempt++) try { await run(); break; } catch (error) {
+      const trouble = unheard || error;
+      if (attempt >= 2 || signal.aborted || visible || !homeBase(saved) || !cloudTrouble(trouble)) throw trouble;
+      // Nothing was shown or said yet: run the turn again on the home server for the part that failed. An answer
+      // from Gemini's recording also needs Gemini's hearing, so both move together.
+      const part = trouble.part || (input.audio && !text ? 'stt' : 'chat');
+      const moved = part === 'heard' ? { stt: true, chat: true } : { [part]: true };
+      if (Object.keys(moved).every((key) => config.atHome?.[key])) throw trouble;
+      for (const key of Object.keys(moved)) rest(key, trouble);
+      emit('log', { text: `${message(trouble)} · using the home server` });
+      config = withHome(config, moved); voice = voice.atHome?.tts ? withHome(config, { tts: true }) : config; text = string(input.text, 4000);
+    }
+  } catch (error) { emit('error', { message: message(error) }); }
   finally { if (session.turn === aborter) session.turn = null; }
 }
 
@@ -340,6 +377,7 @@ async function api(request, response, url) {
     response.writeHead(200, { ...headers, 'Content-Type': sound.mime, 'Content-Length': sound.data.length });
     return response.end(Buffer.from(sound.data));
   }
+  if (action === 'GET /api/home-server/check') return json(response, 200, { parts: await checkHome(store.config) });
   if (action === 'GET /api/models') return json(response, 200, { models: await listModels(getProvider(store.config, url.searchParams.get('provider') || store.config.provider)) });
   if (action === 'POST /api/settings') {
     const previousCreative = store.config.allow_ai_custom_animations;

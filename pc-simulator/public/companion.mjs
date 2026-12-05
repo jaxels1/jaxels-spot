@@ -113,6 +113,19 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   }, 'connection-result');
   action($('clear-key'), async () => { await saveConnection(true); note('Stored key removed.', false, 'connection-result'); }, 'connection-result');
 
+  // The home server: one address; the models have defaults, so most people only enter the address.
+  const saveHomeServer = () => save({ homeServer: { url: value('home-server-url'), voice: value('home-server-voice'),
+    chatModel: value('home-server-chat'), speechModel: value('home-server-speech') } });
+  form('home-server-form', async () => { await saveHomeServer(); note('Home server saved.', false, 'home-server-result'); }, 'home-server-result');
+  action($('check-home-server'), async () => {
+    note('Checking the home server…', false, 'home-server-result');
+    await saveHomeServer();
+    const { parts } = await api('home-server/check');
+    const label = { chat: 'Thinking', stt: 'Hearing', tts: 'Voice' };
+    const lines = Object.entries(parts).map(([part, status]) => `${label[part]}: ${status.ok ? 'ready' : status.problem}`);
+    note(lines.join(' · '), !Object.values(parts).every((status) => status.ok), 'home-server-result');
+  }, 'home-server-result');
+
   $('stt-service').onchange = $('tts-service').onchange = showSpeechFields;
   form('voice-form', async () => {
     await save({ personality: value('personality'), wakePhrase: value('wake-phrase'), language: value('language'), vad: Number(value('vad')),
@@ -312,7 +325,9 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     $('provider').value = c.provider; $('mode').value = c.mode; showProvider(c.provider); showConnection();
     const values = { 'stt-service': c.stt.service, 'stt-model': c.stt.model, 'stt-url': c.stt.url, 'tts-service': c.tts.service,
       'tts-model': c.tts.model, 'tts-url': c.tts.url, 'tts-voice': c.tts.voice, personality: c.personality, 'wake-phrase': c.wakePhrase,
-      language: c.language, vad: c.vad, 'vosk-model': c.offline.model, 'vosk-python': c.offline.python };
+      language: c.language, vad: c.vad, 'vosk-model': c.offline.model, 'vosk-python': c.offline.python,
+      'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel,
+      'home-server-speech': c.homeServer.speechModel };
     for (const [id, setting] of Object.entries(values)) $(id).value = setting;
     $('pop-gate').checked = c.popGate;
     showAnimationSetting(); creativeToggle.disabled = false;

@@ -590,7 +590,8 @@ cycleButton.onclick=()=>{
   showEmotion(emotionNames[0]);
 };
 const menuButtons=[...document.querySelectorAll('[data-quick]')];
-const timeClock = new Intl.DateTimeFormat(undefined,{hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+// The sleeping clock: 12-hour with AM/PM, as in 5:32 PM.
+const timeClock = new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',hour12:true});
 let touch=null, actualLabel='', lastFrame=0, dialEnd=0, display=null, pendingBootFrame=null, timerFraction=null;
 let ringLocked='', rainFX=null;
 let idlePlan={index:0,nextFixation:state.since+fixationSteps[0].hold,nextBlink:state.since+2220,blinkAt:-Infinity,count:0};
@@ -1297,7 +1298,7 @@ function readout(mode,now) {
     return { text, subtitle:'Timer', options:{size:67} };
   }
   if (mode==='dial') return {text:`${Math.round(state[state.volumeMode]*100)}%`,subtitle:state.volumeMode==='brightness'?'Brightness':'Volume',options:{ y:357,size:30,labelY:26 }};
-  if (mode==='night') return {text:timeClock.format(new Date()),options:{ y:220,size:64,color:'#97b5d8' }};
+  if (mode==='night') return {text:timeClock.format(new Date()),options:{ y:220,size:58,color:'#97b5d8' }};
   if (mode==='sun') return {text:'Clear',subtitle:'Weather preview',options:{ y:230,size:32,labelY:28 }};
   if (mode==='lamp') return {text:`${Math.round(lampLevel(Math.max(0,(now-state.since)/1000))*100)}%`,subtitle:'Desk lamp',options:{y:240,size:49,labelY:35,color:'#ffe7ca'}};
   if (mode==='wifi') return {text:'Connected',subtitle:'Wi-Fi',options:{ y:333,size:25,labelY:27 }};

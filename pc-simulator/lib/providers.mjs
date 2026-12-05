@@ -108,6 +108,8 @@ async function compatible(p, history, system, tools, emit, signal) {
   const url = endpoint(p.name === 'openai' ? OPENAI : p.url, local ? 'api/chat' : 'chat/completions');
   const response = await post(url, {
     model: p.model, messages: compatibleMessages(history, system, local), stream: true,
+    // Qwen3's hybrid models reason at length before answering unless told not to: far too slow for speech on a CPU.
+    ...(local && /^qwen3(?!.*instruct)/i.test(p.model) ? { think: false } : {}),
     ...(tools.length ? { tools: openTools(tools) } : {}),
   }, bearer(p.key), signal);
   let text = '';

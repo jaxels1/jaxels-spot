@@ -1,0 +1,30 @@
+# jaxels home server: what jaxels switches to when the internet is down or Gemini is out of quota.
+# Runs on any always-on machine with Docker on the Spot's network; no GPU needed.
+#   Thinking: Ollama        port 11434  (model: qwen3:8b)
+#   Hearing:  Speaches      port 8000   (Whisper model: Systran/faster-distil-whisper-small.en)
+#   Voice:    Kokoro        port 8880   (voice: am_michael)
+# See HOME-SERVER.md next to this file.
+services:
+  ollama:
+    image: ollama/ollama:latest
+    ports: ["11434:11434"]
+    environment:
+      OLLAMA_KEEP_ALIVE: 24h        # keep the model loaded so the first answer after a quiet spell is not slow
+      OLLAMA_CONTEXT_LENGTH: 8192   # room for jaxels' instructions and tools plus the conversation
+    volumes: [ollama:/root/.ollama]
+    restart: unless-stopped
+
+  whisper:
+    image: ghcr.io/speaches-ai/speaches:latest-cpu
+    ports: ["8000:8000"]
+    volumes: [whisper:/home/ubuntu/.cache/huggingface/hub]
+    restart: unless-stopped
+
+  kokoro:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
+    ports: ["8880:8880"]
+    restart: unless-stopped
+
+volumes:
+  ollama:
+  whisper:

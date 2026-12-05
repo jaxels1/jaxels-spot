@@ -19,6 +19,8 @@ export const defaults = {
   offline: { python: 'python', model: '' },
   search: { service: 'auto', key: '', model: 'gemini-3.5-flash-lite' },
   home: { url: '', key: '', transport: 'rest', allowed: [] },
+  // The home server jaxels switches to when the cloud is unreachable or out of quota (see lib/home-server.mjs).
+  homeServer: { url: '', chatModel: 'qwen3:8b', speechModel: 'Systran/faster-distil-whisper-small.en', voice: 'am_michael' },
   webhooks: [],
 };
 
@@ -83,6 +85,9 @@ export function openStore(directory) {
           key: hook.clearKey ? '' : string(hook.key, 4096) || previous?.key || '',
           username: string(hook.username, 120), label: string(hook.label, 100) || `Webhook ${index + 1}` };
       });
+      // The home server is one address on this network; blank fields fall back to the defaults.
+      if (next.homeServer.url && !/^(https?:\/\/)?[\w.-]+(:\d+)?\/?$/i.test(next.homeServer.url)) throw new Error('Enter the home server as an address like 192.168.1.20.');
+      for (const field of ['chatModel', 'speechModel', 'voice']) next.homeServer[field] ||= defaults.homeServer[field];
       next.home.allowed = next.home.allowed.map((entry) => string(entry, 96)).filter((entry) => /^[a-z_]+\.[a-z_]+$/.test(entry));
       run('INSERT INTO settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(next));
       config = next;
