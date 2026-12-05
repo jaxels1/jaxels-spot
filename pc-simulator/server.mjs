@@ -7,13 +7,14 @@ import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openStore, string } from './lib/state.mjs';
 import { complete, getProvider, listModels, parseArguments } from './lib/providers.mjs';
-import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, performancePrompt, searchPrompt, stallLine, toolsFor } from './lib/tools.mjs';
+import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, performancePrompt, searchPrompt, spokenTime, stallLine, timePrompt, toolsFor } from './lib/tools.mjs';
 import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
 import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
 import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
 import { checkHome, cloudTrouble, homeOn, homeParts, rest, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
+import { confirmation, quickCommand } from './lib/quick.mjs';
 
 const port = Number(process.env.JAXELS_PORT || 8080);
 const directory = process.env.JAXELS_DATA_DIR || resolve(homedir(), '.jaxels-pc');
@@ -220,11 +221,30 @@ async function turn(session, input) {
   const delta = (value) => { if (!value || signal.aborted) return; if (held) held.push(value); else cues.push(value); };
   // The model's own requests stop when the turn stops, or early when the recording turns out to hold no words.
   let thinking, unheard;
+  // A request jaxels does itself (lib/quick.mjs): a timer, cancelling one, the time, the date. No model, no wait.
+  let quick = null;
+  const answerQuick = async () => {
+    held = null; emit('state', { state: 'thinking' });
+    if (quick.tool) {
+      const done = await tool(quick.tool, quick.input);
+      if (done?.error) quick.reply = `Sorry, I couldn't set that timer. ${done.error}`;
+    }
+    for (const id of quick.cancel || []) await tool('cancel_alarm', { id });
+    delta(quick.reply);
+    metric('Quick command');
+    // The model hears of a change as a note, not as a reply of its own: a "Timer set" reply with no tool call taught
+    // the home model to say "Alarm set" without setting one. Without any note it went on to list a cancelled timer.
+    if (quick.tool || quick.cancel) {
+      const note = `(Done for you, without a reply from you: I said "${text}" and the ${quick.tool ? 'timer was set' : 'cancelling was done'}: ${quick.reply.replace(CUE_PATTERN, '').trim()} Not a question: no reply needed.)`;
+      session.history.push({ role: 'user', text: note });
+      if (session.history.length > 40) session.history = session.history.slice(session.history.findIndex((item, index) => index >= session.history.length - 35 && item.role === 'user'));
+    }
+  };
 
   // One try at the turn with the current config. If the cloud fails before anything was shown or said, it runs again
   // with the failing parts on the home server (see the catch below).
   const run = async () => {
-    held = null; unheard = null; thinking = new AbortController();
+    held = null; unheard = null; quick = null; thinking = new AbortController();
     if (signal.aborted) return;
     signal.addEventListener('abort', () => thinking.abort(), { once: true });
     const provider = getProvider(config);
@@ -246,13 +266,17 @@ async function turn(session, input) {
       if (signal.aborted) return false;
       // A retry on the home server does not repeat what you said.
       if (text !== echoed) { echoed = text; emit('transcript', { text, side: 'user' }); }
+      // A quick request stops the model (Gemini may already be answering the recording); what it wrote stays held.
+      quick = quickCommand(text, store.alarms());
+      if (quick) { thinking.abort(); return true; }
       emit('state', { state: 'thinking' });
       if (held) { const waiting = held; held = null; for (const value of waiting) cues.push(value); }
       return true;
     };
     const hearing = direct ? hear().catch((error) => { unheard = error; thinking.abort(); return false; }) : null;
     if (!direct && !(await hear())) return;
-    if (provider.name === 'demo') delta(await demoAnswer(text, tool, delta));
+    if (quick) await answerQuick();
+    else if (provider.name === 'demo') delta(await demoAnswer(text, tool, delta));
     else {
       const signature = `${provider.name}:${provider.model}:${provider.api || ''}`;
       if (session.historyKey !== signature) { session.history = []; session.historyKey = signature; }
@@ -260,7 +284,7 @@ async function turn(session, input) {
       // instructions and tools). The time changes every turn, so for Ollama it rides with the question, after the
       // instructions and tool list, which then stay the same and are not read again: answers in seconds. It comes as a
       // note of its own before the question (small models copy it into their answers when it is part of the question).
-      // Written the way it is said ("Saturday, December 5, 2026 at 2:33 PM PST"): small models read it out as given.
+      // Written the way it is said ("Saturday, December 5, 2026 at 2:33 PM"): small models read it out as given.
       const clock = `Local date and time: ${spokenTime()}.`, local = provider.name === 'ollama';
       const question = direct
         ? { role: 'user', text: 'Answer what I say in this recording.', audio: { mime: 'audio/wav', data: recording } }
@@ -270,12 +294,13 @@ async function turn(session, input) {
       const searchHint = local && !mayNeedSearch(text) ? ' The next question needs no web search: answer it from your own knowledge.' : '';
       const timeNote = local ? { role: 'user', text: `(${clock} Not a question: no reply needed.${searchHint})` } : null;
       const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
-      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
+      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} ${timePrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
         const result = await complete(provider, history, system, toolsFor(config), delta, thinking.signal)
-          .catch((error) => { error.part ??= 'chat'; throw error; });
+          .catch((error) => { if (quick) return null; error.part ??= 'chat'; throw error; });
         // Nothing is said or done until the words are known.
         if (hearing && !(await hearing)) break;
+        if (quick) break;
         history.push(result);
         if (result.calls.length === 0) {
           if (!result.text && firstToken) throw new Error('The selected model returned no usable text.');
@@ -291,12 +316,16 @@ async function turn(session, input) {
           break;
         }
         history.push(...results);
+        // A timer or alarm set needs no second request to the model to say so: jaxels says it, a second sooner.
+        const done = confirmation(result.calls, results);
+        if (done) { delta(done); history.push({ role: 'assistant', text: done, calls: [] }); break; }
         if (step === 4) delta('I reached the tool limit for this turn.');
       }
       if (hearing && !(await hearing)) { if (unheard) throw unheard; return; }
+      if (quick) await answerQuick();
       // History keeps the words, not the recording.
-      if (direct) history[history.indexOf(question)] = { role: 'user', text };
-      if (!signal.aborted) {
+      else if (direct) history[history.indexOf(question)] = { role: 'user', text };
+      if (!quick && !signal.aborted) {
         const start = Math.max(0, history.length - 35);
         const nextUser = history.findIndex((item, index) => index >= start && item.role === 'user');
         session.history = history.slice(nextUser < 0 ? 0 : nextUser);
@@ -322,13 +351,6 @@ async function turn(session, input) {
     }
   } catch (error) { emit('error', { message: message(error) }); }
   finally { if (session.turn === aborter) session.turn = null; }
-}
-
-function spokenTime(date = new Date()) {
-  try {
-    return new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric',
-      hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(date);
-  } catch { return date.toString(); }
 }
 
 // Questions that may need the web: news and other things that change, or asking to look something up.

@@ -124,6 +124,50 @@ own note, and no `**` reaching the page or Kokoro.
 **Checked:** `work/verify-home-switch.mjs` (Piper speaks on Auto and Local, a Kokoro name uses Kokoro, Cloud never
 goes home); `work/verify-google-search.cjs` checks the new search rule.
 
+### 11. The time came with the wrong time zone (0.1.12)
+**Seen:** "What's the time in New York?" gave the right time but "PST": "it's 5:40 PST in New York". Asked for the
+local time, jaxels added "Pacific Standard Time".
+**Cause:** the clock jaxels gives the model ended in "PST", and models repeat what they are given, even next to another
+place's time. Other places' times were worked out by the model itself, and the home model got some wrong (Tokyo was
+two hours off).
+**Fix:**
+- the clock now has no zone at all ("Saturday, December 5, 2026 at 2:41 PM"). Even a bare UTC offset made the home
+  model say "Pacific Time, UTC-8", so it is gone too; alarm dates are read as local times instead (a zone the model
+  adds to one is ignored, so it cannot move the alarm by hours);
+- a new tool, `world_time`, gives the exact time in another place (a time zone name or a city such as "Tokyo"), with
+  the weekday and whether it is a day ahead or behind. Its answer holds no zone names, which models read out;
+- the instructions say to give the local time with no zone, and to use `world_time` for any other place;
+- the live-voice (realtime) mode got the same clock, instead of the raw "GMT-0800 (Pacific Standard Time)".
+
+**Result with the home model:** "It's 2:47 PM right now." New York 5:47 PM, Tokyo 7:47 AM Sunday, London 10:47 PM,
+Sydney 9:47 AM Sunday: all right, none with a zone.
+**Checked:** `work/verify-time.mjs` (new): no zone in the clock, the right times for other places, alarm dates read as
+local.
+
+### 12. A 20 second timer was nearly over before jaxels finished saying it was set (0.1.12)
+**Seen:** "Set a 20 second timer": by the end of jaxels' reply, the 20 seconds had passed.
+**Cause:** every timer went through the model: about 2 s to decide on the tool call, a second request after it to
+say it was done, then a long reply ("Your timer is set for 20 seconds. It will go off soon! Is there anything else
+you'd like to set?"), on top of hearing the request.
+**Fix:**
+- **Quick commands** (`lib/quick.mjs`): clear requests are done by jaxels itself as soon as the words are known, with
+  no model: setting a timer ("set a 20 second timer", "pasta timer for 10 minutes", "half an hour", "a minute and a
+  half", with "hey jaxels, can you... please" around it), cancelling timers, alarms or reminders, listing them, time
+  left on a timer, the time and the date. The reply is short ("Timer set for 20 seconds.", with a nod). When Gemini is
+  already answering the recording, that answer is dropped. Anything less clear goes to the model as before;
+- **no second request after a model's timer or alarm**: jaxels says "Alarm set for 7:00 AM tomorrow." itself;
+- the model hears of a quick change as a short note in the user's voice. Written as its own reply instead, it taught
+  the home model to say "Alarm set" without setting one (caught in testing);
+- found while testing: the home model sometimes sent an alarm's date together with a wrong number of seconds, and
+  the seconds won (an alarm for 6:30 PM went off at 9:21 PM). The date now wins. Asked for its timers, it listed
+  cancelled ones: the list it gets now holds only what is still waiting, with the time left as said.
+
+**Result with the home model (typed, so without hearing):** a timer, the time, listing and cancelling: under 10 ms
+(was about 2 s plus the second request). An alarm through the model: 2.5 to 3 s, one request.
+**Checked:** `work/verify-quick-commands.mjs` (new, fake Gemini): the spoken timer is set from the transcript and
+Gemini's start dropped, typed quick commands never reach the model, a model's timer gets one request, quick changes
+reach the model only as notes.
+
 ## Found, not fixed in jaxels (outside it)
 
 - **The router blocks the Spot.** Every plain web request from the Spot gets the router's "paused" block page, and
@@ -141,3 +185,7 @@ goes home); `work/verify-google-search.cjs` checks the new search rule.
 - `jaxels-spot/tools/make_flash_zip.py`: whitelist the set-time permission (5).
 - `jaxels-spot/home-server/setup-proxmox.sh`: time server for the Spot (5).
 - `work/verify-menu-drag.cjs` (new check).
+- `pc-simulator/lib/quick.mjs` (new): quick commands and confirmations (12).
+- `pc-simulator/lib/tools.mjs`: world_time, the clock, alarm dates as local times (11); alarm date over seconds, the timer list (12).
+- `pc-simulator/server.mjs`, `pc-simulator/lib/realtime.mjs`: the clock and time rule (11); quick commands in the turn (12).
+- `work/verify-time.mjs`, `work/verify-quick-commands.mjs` (new checks).
