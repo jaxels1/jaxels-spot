@@ -104,6 +104,21 @@ say "Downloading the hearing model $WHISPER"
 pct exec "$ID" -- curl -fsS -X POST "http://localhost:8000/v1/models/$WHISPER" >/dev/null \
   || echo "  (could not download $WHISPER through the API; jaxels' Check home server button will say if it is missing)"
 
+# ---- a time server for the Spot -----------------------------------------------------------------------------
+# The Spot forgets the date when unplugged and gets it back over NTP, which some routers block. jaxels then asks the
+# home server instead. chrony serves the container's clock (the Proxmox host's) to the local network; -x because a
+# container cannot set the clock itself, "local" so it answers even when the internet's time servers are out of reach.
+say "Setting up a time server for the Spot"
+pct exec "$ID" -- bash -c 'set -e; export DEBIAN_FRONTEND=noninteractive
+  command -v chronyd >/dev/null || { apt-get update -q && apt-get install -y -q chrony; }
+  printf "%s\n" "# jaxels: serve the time to the Spot (written by setup-proxmox.sh)" "allow 10.0.0.0/8" "allow 172.16.0.0/12" \
+    "allow 192.168.0.0/16" "local stratum 8" > /etc/chrony/conf.d/jaxels.conf
+  sed -i "s/^DAEMON_OPTS=.*/DAEMON_OPTS=\"-F 1 -x\"/" /etc/default/chrony
+  mkdir -p /etc/systemd/system/chrony.service.d
+  printf "%s\n" "[Unit]" "ConditionCapability=" > /etc/systemd/system/chrony.service.d/jaxels.conf
+  systemctl daemon-reload && systemctl enable chrony >/dev/null 2>&1 && systemctl restart chrony' \
+  || echo "  (the time server did not start; jaxels works without it, but the Spot's clock may be wrong after it is unplugged)"
+
 # ---- done ---------------------------------------------------------------------------------------------------
 ADDRESS=$(pct exec "$ID" -- hostname -I | awk '{ print $1 }')
 say "Done. Container $ID ($NAME) is at $ADDRESS"
@@ -112,6 +127,7 @@ cat <<EOF
   On your phone, open jaxels' settings -> Connections -> Home server:
     Address:  $ADDRESS
   Save, then press "Check home server". It should say Thinking, Hearing and Voice are ready.
+  The Spot also takes its time from here (port 123) when your router blocks internet time.
 
   The container starts by itself when Proxmox starts. Tip: give it a fixed address in your router
   (DHCP reservation) so jaxels can always find it.

@@ -83,6 +83,11 @@ function band(center,radius,start,end,halfWidth,color,halo=.72) {
   return wireForm(arcControls(center,radius,start,end),clamp(halfWidth*1.45,6,10),color,halo);
 }
 
+// The quick menu's shield: two arcs around its lower rim. Each runs from its upper end down to the bottom, the same
+// way an eye's outline runs (top first, then its outer side), so an eye blends into its arc without turning inside out.
+const MENU_TEAL=[74,156,169];
+const menuArcs=()=>[band([C,205],132,3.01,1.92,4.2,MENU_TEAL,.48),band([C,205],132,.13,1.22,4.2,MENU_TEAL,.48)];
+
 function ringHalf(radius,side,width,color,halo) {
   return wireForm(arcControls([C,C],radius,-PI/2,-PI/2+side*PI),width,color,halo);
 }
@@ -497,8 +502,7 @@ class Material {
       ctx.save();ctx.beginPath();ctx.moveTo(p[0],p[1]);
       ctx.bezierCurveTo(...p.slice(2,8));ctx.bezierCurveTo(...p.slice(8,14));
       ctx.lineCap='round';ctx.lineJoin='round';ctx.lineWidth=this.inkWidth;
-      ctx.shadowColor=rgb(color,.66);ctx.shadowBlur=5.5*halo*pixelScale;
-      ctx.strokeStyle=rgb(color);ctx.stroke();ctx.restore();return;
+      ctx.strokeStyle=rgb(color);glowStroke(5.5*halo,color,.66);ctx.restore();return;
     }
     let minX=Infinity, maxX=-Infinity, minY=Infinity, maxY=-Infinity;
     const path=new Path2D();
@@ -512,7 +516,10 @@ class Material {
     const tint = color.map((n,i)=>mix(n,[206,247,255][i],.33));
     const grad=ctx.createLinearGradient(0,minY,0,Math.max(minY+1,maxY));
     grad.addColorStop(0,rgb(tint)); grad.addColorStop(1,rgb(color));
-    ctx.save(); ctx.shadowColor=rgb(Array.from(this.style.value.slice(6,9)),.68); ctx.shadowBlur=13*halo*pixelScale;
+    // The glow tucks in as the quick menu is pulled down (gone by 18%): the eyes are becoming the shield's thin arcs,
+    // and a blurred fill under a moving shield cost the Spot a sixth of its frames during the swipe.
+    const tucked=1-smoothstep(clamp(ui.value[0],0,1)/.18);
+    ctx.save(); ctx.shadowColor=rgb(Array.from(this.style.value.slice(6,9)),.68); ctx.shadowBlur=13*halo*pixelScale*tucked;
     ctx.fillStyle=grad; ctx.fill(path);
     // A soft light from above gives the flat glass a rounded, pillowy volume.
     const spanX=maxX-minX, spanY=maxY-minY;
@@ -895,9 +902,7 @@ function pose(now) {
     return [band([C,C],178,a,a+1.46,5.8,ICE,.92),band([C,C],178,a+PI,a+PI+1.36,4.8,COOL,.88)];
   }
   if (s==='night') return faceRig('sleeping',t,{y:51});
-  if (s==='menu') {
-    return [band([C,205],132,1.92,3.01,4.2,[74,156,169],.48),band([C,205],132,.13,1.22,4.2,[74,156,169],.48)];
-  }
+  if (s==='menu') return menuArcs();
   if (s==='rain') {
     if(age<.14&&!still)return [eye(181,207,79,114,ICE,-.05),eye(297,207,79,114,ICE,.05)];
     return rainEyes(t);
@@ -1117,13 +1122,25 @@ function strokeCircle(x,y,r,from,to,color,width,glow) {
   if (to-from<.001 || width<=.05) return;
   ctx.save(); ctx.beginPath(); ctx.arc(x,y,r,from,to); ctx.lineCap='round'; ctx.lineWidth=width;
   if (to-from>=TAU-.00001) ctx.closePath();
-  ctx.shadowBlur=glow*pixelScale; ctx.shadowColor=rgb(color,.68); ctx.strokeStyle=rgb(color); ctx.stroke(); ctx.restore();
+  ctx.strokeStyle=rgb(color); glowStroke(glow,color,.68); ctx.restore();
+}
+
+// A glow around a line. A canvas shadow on a stroke is slow on the Spot's software canvas (two blurred arcs cost the
+// open quick menu a quarter of its frames), so the glow is two wider, fainter strokes under the line: it reads the same.
+function glowStroke(blur,color,alpha) {
+  if (blur>.05) {
+    const width=ctx.lineWidth, style=ctx.strokeStyle;
+    ctx.lineWidth=width+blur*1.6; ctx.strokeStyle=rgb(color,alpha*.16); ctx.stroke();
+    ctx.lineWidth=width+blur*.75; ctx.strokeStyle=rgb(color,alpha*.3); ctx.stroke();
+    ctx.lineWidth=width; ctx.strokeStyle=style;
+  }
+  ctx.stroke();
 }
 
 function timerInk(fraction,amount) {
   if (fraction<=.001 || amount<.025) return;
   const halves=[materials[1].spine(),materials[0].spine().reverse()];
-  ctx.save(); ctx.strokeStyle=rgb(ICE);ctx.shadowColor=rgb(ICE,.62);ctx.shadowBlur=6*amount*pixelScale;
+  ctx.save(); ctx.strokeStyle=rgb(ICE);
   ctx.lineWidth=6.6*amount;ctx.lineCap='round';ctx.lineJoin='round';
   halves.forEach((spine,side)=>{
     const first=clamp((1-fraction)*2-side,0,1)*(N-1);
@@ -1131,7 +1148,7 @@ function timerInk(fraction,amount) {
     const start=Math.floor(first);
     ctx.beginPath();ctx.moveTo(...blendPoint(spine[start],spine[start+1],first-start));
     for(let i=start+1;i<N;i++)ctx.lineTo(...spine[i]);
-    ctx.stroke();
+    glowStroke(6*amount,ICE,.62);
   });
   ctx.restore();
 }
@@ -1254,8 +1271,13 @@ function menuGlass(amount) {
   path.quadraticCurveTo(C,top-4,C-neck,top); path.closePath();
   const fill=ctx.createLinearGradient(0,26,0,360);
   fill.addColorStop(0,'#24404a'); fill.addColorStop(.44,'#132329'); fill.addColorStop(1,'#0b151a');
-  ctx.save(); ctx.fillStyle=fill; ctx.shadowBlur=12*a; ctx.shadowColor='#47818b80'; ctx.fill(path);
-  ctx.shadowBlur=0; ctx.lineWidth=1.3; ctx.strokeStyle='#39636c'; ctx.stroke(path);
+  // The rim glow is two soft strokes, not a canvas shadow: a blurred shadow this large halved the Spot's frame rate
+  // while a finger pulled the shield down.
+  ctx.save(); ctx.lineJoin='round';
+  ctx.lineWidth=14*a; ctx.strokeStyle=`rgba(71,129,139,${(.07*Math.min(1,a*2)).toFixed(3)})`; ctx.stroke(path);
+  ctx.lineWidth=6*a; ctx.strokeStyle=`rgba(71,129,139,${(.13*Math.min(1,a*2)).toFixed(3)})`; ctx.stroke(path);
+  ctx.fillStyle=fill; ctx.fill(path);
+  ctx.lineWidth=1.3; ctx.strokeStyle='#39636c'; ctx.stroke(path);
   const title=smoothstep((a-.21)/.63);
   if (title>.015) {
     ctx.translate(C,embedded?52+12*a:65+29*a); ctx.scale(title,title); ctx.textAlign='center'; ctx.font='570 19px "Segoe UI", sans-serif'; ctx.fillStyle='#d7f3f6'; ctx.fillText(menuTitle,0,0);
@@ -1415,10 +1437,15 @@ function update(now) {
   if (forms&&dragging===null&&(GESTURE_MODES.has(mode)||thinkingFace)) forms=applyGesture(forms,now);
   else if (gestures.length&&!GESTURE_MODES.has(mode)) clearGestures();
   if (dragging!==null&&!reduceMotion.matches) {
-    const menu=[band([C,205],132,1.92,3.01,4.2,[74,156,169],.48),band([C,205],132,.13,1.22,4.2,[74,156,169],.48)];
-    const rest=mode==='menu'?idleCanonical:forms, factor=clamp(dragging,0,1);
-    forms=rest.map((form,i)=>({shape:form.shape.map((coordinate,j)=>mix(coordinate,menu[i].shape[j],factor)),
-      color:form.color.map((channel,j)=>mix(channel,menu[i].color[j],factor)),halo:mix(form.halo,menu[i].halo,factor)}));
+    const menu=menuArcs(), rest=mode==='menu'?idleCanonical:forms, factor=clamp(dragging,0,1);
+    // The finger sets how far along the eyes are. Outline, centre line and colour blend point by point, which keeps a
+    // held swipe a clean in-between shape (the arcs run top to bottom like the eyes do, so nothing folds over).
+    forms=rest.map((form,i)=>{
+      const from=shapeControls(form), to=menu[i].controls;
+      return {shape:form.shape.map((coordinate,j)=>mix(coordinate,menu[i].shape[j],factor)),
+        controls:from.map((coordinate,j)=>mix(coordinate,to[j],factor)),
+        color:form.color.map((channel,j)=>mix(channel,menu[i].color[j],factor)),halo:mix(form.halo,menu[i].halo,factor)};
+    });
   }
   const reblink=mode==='rain-return'&&age>=475&&age<745;
   const blinking=mode==='idle'&&now-idlePlan.blinkAt<270;

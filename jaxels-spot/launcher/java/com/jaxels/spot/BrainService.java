@@ -8,6 +8,8 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Log;
@@ -37,6 +39,10 @@ public final class BrainService extends Service {
     private final BroadcastReceiver zoneChanged = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) { new Thread(BrainService::stopNode, "jaxels-zone").start(); }
     };
+    /** Each time the Wi-Fi comes up, check the clock (the Spot forgets the date when unplugged; see Clock). */
+    private final ConnectivityManager.NetworkCallback online = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) { Clock.check(BrainService.this); }
+    };
 
     @Override
     public void onCreate() {
@@ -46,6 +52,9 @@ public final class BrainService extends Service {
         startForeground(1, new Notification.Builder(this, "brain").setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("jaxels is running").setOngoing(true).build());
         registerReceiver(zoneChanged, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED));
+        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(online);
+        // Again once the brain is up: it knows the home server's address, which the first check may have missed.
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> Clock.check(this), 75_000);
     }
 
     @Override
@@ -112,9 +121,14 @@ public final class BrainService extends Service {
         if (old != null && old.isAlive()) { old.destroy(); SystemClock.sleep(600); if (old.isAlive()) old.destroyForcibly(); }
     }
 
-    /** Unpacks assets/brain.zip (server, page, shell) once per app version into files/brain/<versionCode>. */
+    /**
+     * Unpacks assets/brain.zip (server, page, shell) once per installed APK into files/brain/<versionCode>-<installed at>.
+     * The install time is part of the name so an APK reinstalled with the same version code (a test build over USB)
+     * does not keep running the brain files of the one before it.
+     */
     private File unpackBrain() throws IOException {
-        File root = new File(getFilesDir(), "brain"), target = new File(root, String.valueOf(BuildInfo.VERSION_CODE));
+        long installed = new File(getApplicationInfo().sourceDir).lastModified();
+        File root = new File(getFilesDir(), "brain"), target = new File(root, BuildInfo.VERSION_CODE + "-" + installed);
         if (new File(target, ".complete").exists()) return target;
         File staging = new File(root, "staging");
         deleteTree(staging);
@@ -149,6 +163,7 @@ public final class BrainService extends Service {
     public void onDestroy() {
         stopping = true;
         unregisterReceiver(zoneChanged);
+        try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(online); } catch (IllegalArgumentException ignored) {}
         stopNode();
         super.onDestroy();
     }

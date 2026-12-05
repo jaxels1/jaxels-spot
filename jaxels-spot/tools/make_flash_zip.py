@@ -23,7 +23,8 @@ BOOT = ROOT / 'build' / 'bootanimation'
 
 # Every permission the launcher asks for must be classified here. Privileged ones go in the privapp whitelist: Android 11
 # refuses to boot (ro.control_privapp_permissions=enforce) if a privileged app asks for one that is not whitelisted.
-PRIVILEGED = {'INSTALL_PACKAGES', 'REBOOT', 'SHUTDOWN', 'STATUS_BAR', 'WRITE_SECURE_SETTINGS', 'START_ACTIVITIES_FROM_BACKGROUND'}
+PRIVILEGED = {'INSTALL_PACKAGES', 'REBOOT', 'SHUTDOWN', 'STATUS_BAR', 'WRITE_SECURE_SETTINGS', 'START_ACTIVITIES_FROM_BACKGROUND',
+              'SET_TIME'}
 RUNTIME = {'RECORD_AUDIO', 'CAMERA'}  # granted at first boot by default-permissions
 ORDINARY = {'INTERNET', 'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'MODIFY_AUDIO_SETTINGS', 'WAKE_LOCK',
             'FOREGROUND_SERVICE', 'RECEIVE_BOOT_COMPLETED', 'REQUEST_INSTALL_PACKAGES'}

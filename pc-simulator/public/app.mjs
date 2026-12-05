@@ -78,8 +78,13 @@ window.addEventListener('message', (event) => {
       if (!powerOpen && amount < .02) { powerFade = false; power.hidden = true; }
       return;
     }
-    radial.style.setProperty('--menu-progress', amount);
-    radial.hidden = !quickOpen && amount < .02;
+    // The tiles only start to fade in at .3 (style.css). Below that, while a finger pulls the shield or it closes, they are
+    // taken out entirely: restyling six invisible tiles every frame cost the Spot frames during the swipe.
+    const hide = !quickOpen && amount < .3;
+    // Tiles that start to show during a swipe show the real levels and toggles, not the page's defaults until let go.
+    if (radial.hidden && !hide) syncControls();
+    radial.hidden = hide;
+    if (!hide) radial.style.setProperty('--menu-progress', amount);
     return;
   }
   if (event.data?.jaxelsShell !== 'ready' || shellReady) return;

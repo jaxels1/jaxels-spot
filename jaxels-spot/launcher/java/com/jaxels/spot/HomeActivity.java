@@ -67,6 +67,9 @@ public final class HomeActivity extends Activity {
         audio = getSystemService(AudioManager.class);
         stayAwake();
         registerReceiver(zoneChanged, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED));
+        // The Spot has no lock: jaxels shows over Android's lock screen and dismisses it, so a boot lands on the eyes.
+        android.app.KeyguardManager keyguard = getSystemService(android.app.KeyguardManager.class);
+        if (keyguard != null && !keyguard.isDeviceSecure()) keyguard.requestDismissKeyguard(this, null);
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);

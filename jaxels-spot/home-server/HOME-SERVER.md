@@ -72,6 +72,10 @@ reservation, so it only uses what the models need (about 8–9 GB with `qwen3:8b
 5. On your phone, open jaxels' settings, Connections, Home server: enter the address, Save, then **Check home server**.
    It should say Thinking: ready · Hearing: ready · Voice: ready.
 
+6. Optional, if your router blocks internet time (NTP): the Spot forgets the date when unplugged and then asks the
+   home server for the time instead. `setup-proxmox.sh` sets this up. Elsewhere, install `chrony` on the server and
+   add `allow 192.168.0.0/16` and `local stratum 8` to its configuration (UDP port 123).
+
 ## Choices
 
 - **Voice:** any Kokoro voice. Male: `am_michael`, `am_adam`, `am_onyx`, `am_puck`, `am_echo`, `am_eric`, `am_liam`, `am_fenrir`.
