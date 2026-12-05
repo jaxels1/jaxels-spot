@@ -139,7 +139,12 @@ function displayExpression(spec, duration, { action, value, name, agent = false,
   lease.show({ duration: ms, speechAware: agent });
 }
 function useStandardFace() { lease.clear(); shown = null; updateFace(true); }
-function setMode(mode) { if (mode !== 'idle') lastInteraction = performance.now(); serviceState = mode; updateFace(); }
+function setMode(mode) {
+  if (mode !== 'idle') lastInteraction = performance.now();
+  serviceState = mode; updateFace();
+  // From the question to the end of the answer the speaker output stays awake (no static between sentences on the Spot).
+  audio.stayAwake(mode !== 'idle');
+}
 
 function showScheduledTimer(items) {
   const now = Date.now();

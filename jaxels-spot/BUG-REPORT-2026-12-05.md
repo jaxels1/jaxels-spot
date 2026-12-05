@@ -70,6 +70,16 @@ The first version of the clock check believed the router's block page and would 
 the set-time permission. It now accepts only an empty 204 reply with a date between November 2026 and 20 years
 later.
 
+### 8. A burst of static in the middle of an answer (0.1.9)
+**Seen:** "What's the time?" gave "Let me check the time", then loud static, then "It's 12:11 PM".
+**Cause:** to stop the Spot's amplifier hissing, jaxels puts its audio output to sleep 1.5 s after the last sound. Looking
+the time up took longer than that, so the output slept between the two sentences, and switching the amplifier back
+on for the second one made the static. The clips themselves were clean.
+**Fix:** during an answer, the output stays awake through pauses (up to 8 s of silence), then sleeps 1.5 s after the
+answer is done. An answer that never finishes still lets it sleep after 8 s, so it cannot be left hissing.
+**Checked:** `work/verify-audio-awake.cjs` (fails on the old code); `work/verify-spot-mode.cjs` still requires the audio
+to sleep when idle.
+
 ## Found, not fixed in jaxels (outside it)
 
 - **The router blocks the Spot.** Every plain web request from the Spot gets the router's "paused" block page, and
