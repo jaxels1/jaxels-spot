@@ -32,7 +32,20 @@ export class AudioIO {
       this.motionSamples = new Float32Array(this.analyser.fftSize);
       await this.setSpeaker(this.speaker);
     }
+    clearTimeout(this.idleTimer);
     if (this.context.state === 'suspended') await this.context.resume();
+  }
+
+  // A running AudioContext keeps the device's speaker output open even when silent. On the Echo Spot that leaves the
+  // amplifier on, and it hisses loudly. So the context sleeps 1.5 s after the last sound or the microphone stops;
+  // init() wakes it before anything plays or listens.
+  idleSoon() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      if (this.context?.state === 'running' && !this.stream && !this.opening && !this.sources.size && !this.pending) {
+        void this.context.suspend().catch(() => {});
+      }
+    }, 1500);
   }
 
   async setSpeaker(id) {
@@ -68,6 +81,7 @@ export class AudioIO {
     this.stream?.getTracks().forEach((track) => track.stop()); this.stream = null;
     this.input?.disconnect(); this.input = null;
     if (this.processor) { this.processor.port.onmessage = null; this.processor.port.close(); this.processor = null; }
+    this.idleSoon();
   }
 
   setVolume(value) {
@@ -105,6 +119,7 @@ export class AudioIO {
     for (const source of this.sources) { try { source.stop(); } catch {} }
     this.sources.clear(); this.pending = 0; this.queue = Promise.resolve(); this.next = 0; this.playedFrom = 0;
     this.onPlaying(false, 0);
+    this.idleSoon();
   }
 
   sendPcm(data, rate) {
@@ -133,6 +148,7 @@ export class AudioIO {
       source.onended = () => {
         this.sources.delete(source); source.disconnect();
         if (!this.sources.size && epoch === this.epoch) { this.stopMotion(); this.onPlaying(false); }
+        if (!this.sources.size) this.idleSoon();
       };
       source.start(at);
     }).catch((error) => this.onError(error.message)).finally(() => {
@@ -174,6 +190,8 @@ export class AudioIO {
         });
       };
       const end = (error) => {
+        // An ended element can keep its audio output open; dropping its source releases it.
+        player.onended = player.onerror = null; player.removeAttribute('src'); player.load();
         URL.revokeObjectURL(url);
         if (this.player === player) { if (marks.duration) this.stopMotion(); this.player = null; this.settle = null; }
         if (error) reject(error); else resolve();
