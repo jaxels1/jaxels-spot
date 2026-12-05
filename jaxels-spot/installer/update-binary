@@ -85,6 +85,7 @@ save() {
 # Writes a file's new contents in place, keeping an existing file's SELinux label.
 put() {
   src="$1"; key="$2"; mode="$3"; label="$4"; path=$(resolve "$key")
+  [ -s "$src" ] || abort "Missing $src. Nothing more was changed; flash again."
   save "$key"
   mkdir -p "$(dirname "$path")"
   if [ -f "$path" ]; then cat "$src" > "$path"; else cp "$src" "$path"; chcon "$label" "$path" 2>/dev/null; fi
@@ -114,11 +115,23 @@ if [ "$MODE" = uninstall ]; then
   exit 0
 fi
 
-mkdir -p "$BACKUP"
-rm -rf "$TMP"; mkdir -p "$TMP"
+# Unpacks one file by its exact name. On the first real Spot, the wildcard extraction the 0.1.1 zip used left nothing
+# in /tmp while TWRP's unzip reported success, so every file is named, written with -p and checked before anything
+# on the system changes.
+unpack() {
+  unzip -p "$ZIPFILE" "files/$1" > "$F/$1" 2>/dev/null
+  [ -s "$F/$1" ] || abort "Could not unpack $1 (is /tmp full?). Nothing was changed."
+}
+
+rm -rf "$TMP"; F="$TMP/files"; mkdir -p "$F/lib"
 ui_print "- Unpacking"
-unzip -o "$ZIPFILE" 'files/*' 'files/lib/*' -d "$TMP" >/dev/null || abort "Could not unpack the zip."
-F="$TMP/files"
+LIBS=$(unzip -l "$ZIPFILE" 2>/dev/null | sed -n 's|.*files/lib/\([^/ ]*\.so\)[[:space:]]*$|\1|p')
+case " $(echo $LIBS) " in *" libjxnode.so "*) ;; *) abort "Could not read the zip's file list. Nothing was changed." ;; esac
+for name in JaxelsSpot.apk privapp-permissions-$PKG.xml default-permissions-$PKG.xml sysconfig-$PKG.xml bootanimation.zip mtk-kpd.kl 50-jaxels.sh; do
+  unpack "$name"
+done
+for name in $LIBS; do unpack "lib/$name"; done
+mkdir -p "$BACKUP"
 
 # --- the launcher, as a privileged system app ---
 ui_print "- Installing the jaxels launcher"
@@ -132,6 +145,8 @@ find "$SYS/priv-app/JaxelsSpot" -type d -exec chmod 0755 {} \;
 find "$SYS/priv-app/JaxelsSpot" -type f -exec chmod 0644 {} \;
 chmod 0755 "$SYS/priv-app/JaxelsSpot/lib/arm/libjxnode.so"
 chcon -R u:object_r:system_file:s0 "$SYS/priv-app/JaxelsSpot" 2>/dev/null
+[ "$(wc -c < "$F/JaxelsSpot.apk")" = "$(wc -c < "$SYS/priv-app/JaxelsSpot/JaxelsSpot.apk" 2>/dev/null)" ] \
+  && [ -s "$SYS/priv-app/JaxelsSpot/lib/arm/libjxnode.so" ] || abort "Could not write the launcher to system (is it full?)."
 
 ui_print "- Granting its permissions"
 put "$F/privapp-permissions-$PKG.xml" "SYS:etc/permissions/privapp-permissions-$PKG.xml" 0644 u:object_r:system_file:s0

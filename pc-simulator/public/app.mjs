@@ -341,11 +341,14 @@ async function startCapture(automatic = false) {
   if (handsFree) { void interrupt(true, true); return; }
   const settings = state.settings;
   const native = settings.mode === 'realtime';
-  const BrowserRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!native && settings.stt.service === 'browser' && !BrowserRecognition) {
-    note('Browser speech is unavailable here. Select a speech service in Voice, or use Chrome or Edge.', true); return;
+  // The Spot's WebView defines webkitSpeechRecognition but it never hears anything, so the Spot records audio and the
+  // brain transcribes it (with Gemini when "Browser speech" is selected).
+  const BrowserRecognition = spot ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!native && settings.stt.service === 'browser' && !BrowserRecognition && !settings.providers?.gemini?.hasKey) {
+    note(spot ? 'Listening needs a Gemini key: add it in Connections from your phone.'
+      : 'Browser speech is unavailable here. Select a speech service in Voice, or use Chrome or Edge.', true); return;
   }
-  const recording = { native, auto: automatic, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' };
+  const recording = { native, auto: automatic, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' && Boolean(BrowserRecognition) };
   capture = recording;
   useStandardFace(); buttonSpeech(true); setMode('listening'); note('');
   try {

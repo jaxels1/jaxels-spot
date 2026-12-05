@@ -64,6 +64,25 @@ export async function transcribe(config, data, signal) {
     } catch (error) { dispose(); reject(error); }
   });
   const recording = wav(pcm);
+  // Gemini hears the recording and writes down what was said. "Browser speech" lands here too when a page records
+  // audio because its browser has no recognizer of its own (the Spot's WebView), as long as a Gemini key is saved.
+  if (service === 'gemini' || service === 'browser') {
+    const gemini = config.providers.gemini;
+    const auth = key || gemini.key;
+    if (!auth) throw new Error(service === 'browser'
+      ? 'This browser cannot recognize speech. Save a Gemini key in Connections, or choose a speech service in Voice.'
+      : 'Save a Gemini API key in Connections to use Gemini speech recognition.');
+    const name = (model || gemini.model || 'gemini-2.5-flash').replace(/^models\//, '');
+    const ask = `Transcribe the speech in this recording${config.language ? ` (language: ${config.language})` : ''}. `
+      + 'Reply with only the exact words spoken, without notes or quotes. If nobody speaks, reply with nothing.';
+    const response = await http(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(name)}:generateContent`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': auth }, signal,
+      body: JSON.stringify({ contents: [{ parts: [{ text: ask }, { inlineData: { mimeType: 'audio/wav', data: recording.toString('base64') } }] }],
+        generationConfig: { temperature: 0 } }),
+    });
+    const parts = (await response.json()).candidates?.[0]?.content?.parts || [];
+    return parts.filter((part) => !part.thought).map((part) => part.text || '').join('').trim();
+  }
   if (service === 'deepgram') {
     const query = new URLSearchParams({ model: model || 'nova-3', smart_format: 'true' });
     if (config.language) query.set('language', config.language);
