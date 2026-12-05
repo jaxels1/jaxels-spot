@@ -258,7 +258,7 @@ function onMic(bytes) {
   if (power >= state.settings.vad) { capture.lastSpeech = now; capture.spoke = true; }
   if (capture.native && readyNative) sendChunk('realtime', bytes);
   else if (capture.chunks.length < 430) capture.chunks.push(bytes);
-  if (now - capture.at > 30000 || capture.auto && ((capture.spoke && now - capture.lastSpeech > 720) || (!capture.spoke && now - capture.at > 6100))) {
+  if (now - capture.at > 30000 || capture.auto && ((capture.spoke && now - capture.lastSpeech > (capture.pause || 720)) || (!capture.spoke && now - capture.at > 6100))) {
     void finishCapture();
   }
 }
@@ -352,7 +352,8 @@ async function startCapture(automatic = false) {
     note(spot ? 'Listening needs a Gemini key: add it in Connections from your phone.'
       : 'Browser speech is unavailable here. Select a speech service in Voice, or use Chrome or Edge.', true); return;
   }
-  const recording = { native, auto: automatic, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' && Boolean(BrowserRecognition) };
+  // Tapped on the Spot, listening ends after a second of quiet: long enough for a breath between words.
+  const recording = { native, auto: automatic, pause: spot ? 1000 : 720, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' && Boolean(BrowserRecognition) };
   capture = recording;
   useStandardFace(); buttonSpeech(true); setMode('listening'); note('');
   try {
@@ -763,8 +764,12 @@ function releasePointer(event, cancelled = false) {
     return;
   }
   if (cancelled || gesture.edge || Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) * gesture.scale > 22) return;
+  // On the Spot a tap talks, like the action button on a smart speaker: tap, speak, and it stops listening when you
+  // stop talking. Tapping while it listens sends right away; tapping while it talks or thinks stops it.
+  if (spot && capture?.auto) { void finishCapture(); return; }
   if (currentTurn || played || searches.size || serviceState === 'thinking') { void interrupt(); return; }
   if (shown?.visual.action === 'qr') { useStandardFace(); return; }
+  if (spot && !muted && !gesture.talking) { void startCapture(true); return; }
   const box = canvas.getBoundingClientRect();
   displayExpression(null, 950, { action: 'pet', value: [(event.clientX - box.left) * 480 / box.width, (event.clientY - box.top) * 480 / box.height] });
 }

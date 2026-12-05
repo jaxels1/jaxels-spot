@@ -23,6 +23,8 @@ export function resample16to24(data) {
 
 const worker = fileURLToPath(new URL('./vosk_worker.py', import.meta.url));
 const bounded = (value, max) => Buffer.from(String(value || '').slice(0, max * 2), 'base64');
+// A page's recording (base64 PCM16, 16 kHz) as a base64 WAV, the same bytes transcribe() hears.
+export const recordingWav = (data) => wav(bounded(data, 1_500_000)).toString('base64');
 const requireKey = (key) => { if (!key) throw new Error('Save an API key for this speech service.'); return key; };
 
 export function openVosk(config, callbacks, wake = false) {

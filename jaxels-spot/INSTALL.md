@@ -67,7 +67,7 @@ night mode toggles, sliders for brightness and volume, Settings (the QR for your
 2. Quick settings > **Settings** shows a QR code, the Spot's address and a pairing code. Scan it with your
    phone (same Wi-Fi): the phone is paired and opens jaxels' full settings page (Gemini key and the rest). Only paired
    browsers can open it; a PC browser can pair too by opening the address and typing the code.
-3. Talking: hold the eyes, speak, let go. LineageOS has no speech recognizer and no text-to-speech engine, so on the
+3. Talking: tap the eyes and speak; jaxels stops listening when you stop talking (tap again to send right away, or hold the eyes while you speak and let go). Tapping while it talks stops it. LineageOS has no speech recognizer and no text-to-speech engine, so on the
    Spot jaxels uses Gemini for both with the key from step 2 (Voice > *Browser speech* and *System voice* switch to
    Gemini automatically). For a voice that stays on your network, run a Piper server on another machine and choose
    Voice > Speech output > *LAN Piper*.

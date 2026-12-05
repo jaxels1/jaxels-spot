@@ -11,7 +11,7 @@ import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, performa
 import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
 import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
-import { openVosk, speech, transcribe } from './lib/media.mjs';
+import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
 import { openRealtime } from './lib/realtime.mjs';
 
 const port = Number(process.env.JAXELS_PORT || 8080);
@@ -201,26 +201,50 @@ async function turn(session, input) {
     }
     emit('gesture', { ...normalizeGesture(cue), agent: true, cue: true });
   });
-  const delta = (value) => { if (value && !signal.aborted) cues.push(value); };
+  // While the spoken words are still being written down, the answer's text waits behind this gate (see direct below).
+  let held = null;
+  const delta = (value) => { if (!value || signal.aborted) return; if (held) held.push(value); else cues.push(value); };
+  // The model's own requests stop when the turn stops, or early when the recording turns out to hold no words.
+  const thinking = new AbortController();
+  signal.addEventListener('abort', () => thinking.abort(), { once: true });
+  let unheard = null;
 
   try {
+    const provider = getProvider(config);
+    // With Gemini both answering and writing down the words, both start from the recording at once, so the answer
+    // no longer waits about 3 s for the transcript. The transcript still shows first, and it is what history keeps.
+    const direct = Boolean(input.audio) && provider.name === 'gemini' && ['browser', 'gemini'].includes(config.stt.service);
+    let words = Promise.resolve(text), recording = null;
     if (input.audio) {
       emit('state', { state: 'listening' });
-      text = string(await transcribe(config, input.audio, signal), 4000);
-      metric('Transcription');
+      words = transcribe(config, input.audio, signal).then((heard) => { metric('Transcription'); return string(heard, 4000); });
+      if (direct) { recording = recordingWav(input.audio); held = []; words.catch(() => {}); }
+      else text = await words;
     }
-    if (!text) throw new Error('No words were recognized. Try speaking closer to the microphone.');
-    if (signal.aborted) return;
-    emit('transcript', { text, side: 'user' }); emit('state', { state: 'thinking' });
-    const provider = getProvider(config);
+    // Shows what was heard and opens the gate. Without words the turn stops: nothing was asked.
+    const hear = async () => {
+      text = await words;
+      if (!text) throw new Error('No words were recognized. Try speaking closer to the microphone.');
+      if (signal.aborted) return false;
+      emit('transcript', { text, side: 'user' }); emit('state', { state: 'thinking' });
+      if (held) { const waiting = held; held = null; for (const value of waiting) cues.push(value); }
+      return true;
+    };
+    const hearing = direct ? hear().catch((error) => { unheard = error; thinking.abort(); return false; }) : null;
+    if (!direct && !(await hear())) return;
     if (provider.name === 'demo') delta(await demoAnswer(text, tool, delta));
     else {
       const signature = `${provider.name}:${provider.model}:${provider.api || ''}`;
       if (session.historyKey !== signature) { session.history = []; session.historyKey = signature; }
-      const history = [...session.history, { role: 'user', text }];
+      const asked = direct
+        ? { role: 'user', text: 'Answer what I say in this recording.', audio: { mime: 'audio/wav', data: recording } }
+        : { role: 'user', text };
+      const history = [...session.history, asked];
       const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. Local date and time: ${new Date().toString()}.`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
-        const result = await complete(provider, history, system, toolsFor(config), delta, signal);
+        const result = await complete(provider, history, system, toolsFor(config), delta, thinking.signal);
+        // Nothing is said or done until the words are known.
+        if (hearing && !(await hearing)) break;
         history.push(result);
         if (result.calls.length === 0) {
           if (!result.text && firstToken) throw new Error('The selected model returned no usable text.');
@@ -238,6 +262,9 @@ async function turn(session, input) {
         history.push(...results);
         if (step === 4) delta('I reached the tool limit for this turn.');
       }
+      if (hearing && !(await hearing)) { if (unheard) throw unheard; return; }
+      // History keeps the words, not the recording.
+      if (direct) history[history.indexOf(asked)] = { role: 'user', text };
       if (!signal.aborted) {
         const start = Math.max(0, history.length - 35);
         const nextUser = history.findIndex((item, index) => index >= start && item.role === 'user');
@@ -246,7 +273,7 @@ async function turn(session, input) {
     }
     speakNow(); await playQueue;
     metric('Turn complete'); emit('done', {});
-  } catch (error) { emit('error', { message: message(error) }); }
+  } catch (error) { emit('error', { message: message(unheard || error) }); }
   finally { if (session.turn === aborter) session.turn = null; }
 }
 

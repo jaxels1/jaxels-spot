@@ -143,6 +143,8 @@ function blocks(history, provider) {
       parts = [claude ? { type: 'text', text: message.text } : { text: message.text }];
       if (message.image) parts.push(claude ? { type: 'image', source: { type: 'base64', media_type: message.image.mime, data: message.image.data } }
         : { inlineData: { mimeType: message.image.mime, data: message.image.data } });
+      // A spoken question goes to Gemini as the recording itself (only Gemini is sent audio).
+      if (message.audio && !claude) parts.push({ inlineData: { mimeType: message.audio.mime, data: message.audio.data } });
     }
     const previous = messages.at(-1);
     if (previous?.role === role) previous[key].push(...parts);
