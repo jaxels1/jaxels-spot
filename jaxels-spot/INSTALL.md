@@ -45,10 +45,13 @@ Still in TWRP, **Install** `jaxels-spot-flash-<version>.zip`. It adds to Lineage
 It backs up everything it replaces. Then **Reboot > System**. The first boot takes a few minutes; the jaxels logo and
 loading lights play, then the eyes open.
 
+Quick settings (swipe down on the eyes) work like a phone's control center: Wi-Fi, mic mute, camera privacy and
+night mode toggles, sliders for brightness and volume, Settings (the QR for your phone) and Power.
+
 ## 4. First boot setup
 
-1. On the Spot: connect to Wi-Fi. Swipe down on the eyes to open quick settings, then tap the Wi-Fi icon (top).
-2. Quick settings > the QR icon (bottom) shows a QR code, the Spot's address and a pairing code. Scan it with your
+1. On the Spot: connect to Wi-Fi. Swipe down on the eyes to open quick settings, then tap the Wi-Fi button (top left).
+2. Quick settings > **Settings** shows a QR code, the Spot's address and a pairing code. Scan it with your
    phone (same Wi-Fi): the phone is paired and opens jaxels' full settings page (Gemini key and the rest). Only paired
    browsers can open it; a PC browser can pair too by opening the address and typing the code.
 3. Optional, from the PC (USB debugging on: Android Settings > About > tap Build number 7 times > System > Developer

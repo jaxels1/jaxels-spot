@@ -66,6 +66,11 @@ final class SpotBridge {
 
     @JavascriptInterface public double loadingPhase() { return home.loadingPhase(); }
 
+    /** The sliders in quick settings: the speaker volume and the screen brightness, both 0 to 100. */
+    @JavascriptInterface public void setVolume(double percent) { home.setVolume(percent); }
+    @JavascriptInterface public void setBrightness(double percent) { home.setBrightness(percent); }
+    @JavascriptInterface public double brightness() { return home.systemBrightness(); }
+
     /** The power menu drawn in the eyes: sleep (backlight off, still listening), restart or off. */
     @JavascriptInterface
     public void power(String action) {

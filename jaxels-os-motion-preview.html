@@ -1818,7 +1818,7 @@ function menuGlass(amount) {
   ctx.shadowBlur=0; ctx.lineWidth=1.3; ctx.strokeStyle='#39636c'; ctx.stroke(path);
   const title=smoothstep((a-.21)/.63);
   if (title>.015) {
-    ctx.translate(C,embedded?52+12*a:65+29*a); ctx.scale(title,title); ctx.textAlign='center'; ctx.font='570 19px "Segoe UI", sans-serif'; ctx.fillStyle='#d7f3f6'; ctx.fillText('Quick Menu',0,0);
+    ctx.translate(C,embedded?52+12*a:65+29*a); ctx.scale(title,title); ctx.textAlign='center'; ctx.font='570 19px "Segoe UI", sans-serif'; ctx.fillStyle='#d7f3f6'; ctx.fillText(menuTitle,0,0);
   }
   ctx.restore();
 }
@@ -2096,6 +2096,8 @@ $('cancel-timer').onclick=cancelTimer;
 
 // The simulator owns the lease and real system state. The standalone preview owns its own lease.
 let shellBase='idle', shellMenu=false, shellReaction=false, shellDrag=null;
+// The page puts its controls inside the shield and names it: Quick Menu, or Power for the power menu.
+let menuTitle='Quick Menu';
 function applyBase() {
   const mode={ muted:'mute' }[shellBase] || shellBase;
   state.muted=shellBase==='muted';
@@ -2162,6 +2164,7 @@ if (embedded) {
       } else attention=null;
     } else if (data?.jaxelsShell==='menu-drag') {
       if (reduceMotion.matches) return;
+      if (!shellMenu) menuTitle='Quick Menu';
       shellDrag=clamp(data.amount,0,1);
       ui.value[0]=shellDrag;
       ui.velocity[0]=clamp(data.velocity,-8,8);
@@ -2169,6 +2172,7 @@ if (embedded) {
       shellDrag=null;
       if (Number.isFinite(data.velocity)) ui.velocity[0]=clamp(data.velocity,-8,8);
       shellMenu=data.open;
+      if (shellMenu) menuTitle=typeof data.title==='string'&&data.title?data.title.slice(0,24):'Quick Menu';
       if (shellMenu) enter('menu'); else if(!shellReaction||state.mode==='menu') applyBase();
     } else if (data?.jaxelsShell==='qr-code') {
       const matrix=Array.isArray(data.matrix)?data.matrix:[], size=matrix.length;

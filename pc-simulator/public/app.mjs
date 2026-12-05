@@ -86,7 +86,7 @@ window.addEventListener('message', (event) => {
   // The Spot's launcher starts where Android's boot animation ends: the loading lights, then the eyes open.
   else if (bootPending) sendBoot();
   bootPending = false;
-  if (quickOpen) sendShell('menu', { open: true });
+  if (quickOpen) sendShell('menu', { open: true, title: 'Quick Menu' });
 });
 
 function requestShellReady() {
@@ -443,6 +443,7 @@ function toggleMute() {
   if (muted) { void interrupt(); stopAllVoice(); }
   $('mute').setAttribute('aria-pressed', String(muted)); $('mute').setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
   $('mute').title = muted ? 'Unmute microphone' : 'Mute microphone'; $('mute').firstElementChild.src = `/assets/${muted ? 'mute' : 'unmute'}.svg`;
+  if (quickOpen) syncControls();
   useStandardFace();
 }
 
@@ -556,6 +557,8 @@ function openQuick(open) {
   quickOpen = open;
   $('quick-menu').setAttribute('aria-expanded', String(open));
   if (open) {
+    syncControls();
+    radial.classList.toggle('bare', !shellReady);
     radial.hidden = false;
     radial.inert = false;
     radial.querySelector('button').focus({ preventScroll: true });
@@ -565,7 +568,7 @@ function openQuick(open) {
     if (!shellReady) radial.hidden = true;
   }
   if (!shellReady) radial.style.setProperty('--menu-progress', open ? 1 : 0);
-  sendShell('menu', { open });
+  sendShell('menu', { open, title: 'Quick Menu' });
 }
 
 // fromLoading: the Spot's launcher starts where Android's boot animation ends, at the loading lights.
@@ -604,27 +607,84 @@ if (spot) setTimeout(handOff, 15000);
 $('quick-menu').onclick = () => openQuick(!quickOpen);
 $('radial').addEventListener('click', (event) => {
   const action = event.target.closest('[data-quick]')?.dataset.quick;
-  if (!action) return;
-  openQuick(false);
+  // A tap on the empty face around the controls closes the menu.
+  if (!action) { if (!event.target.closest('.tile')) openQuick(false); return; }
+  if (!['mute', 'night', 'camera'].includes(action)) openQuick(false);
   if (action === 'mute') toggleMute();
   if (action === 'night') { night = !night; useStandardFace(); }
   if (action === 'reboot') replayBoot();
+  if (action === 'power') openPower(true);
   if (spot) {
-    // On the Spot there is no companion panel: Wi-Fi and settings open Android's own screens, and volume shows the level.
+    // On the Spot there is no companion panel: Wi-Fi opens Android's own screen, and settings shows the QR browser panel.
     if (action === 'connections') native('openSettings', 'wifi');
     if (action === 'settings') void showBrowserPanel();
-    if (action === 'volume') changeVolume($('volume').value);
   } else {
     if (action === 'connections') companion.selectTab('connections', true);
     if (action === 'settings') { $('device-adjust').open = true; $('device-adjust').querySelector('summary').focus(); }
-    if (action === 'volume') { $('device-adjust').open = true; $('volume').focus(); }
   }
   if (action === 'camera') {
     privateCamera = !privateCamera;
-    $('radial').querySelector('[data-quick=camera]').setAttribute('aria-pressed', String(privateCamera));
     note(privateCamera ? 'Camera access blocked.' : 'Camera requests may be approved one frame at a time.');
   }
+  syncControls();
 });
+
+// The control center's sliders. Like iOS, a drag moves the level by how far the finger travels (a tap changes nothing);
+// the arrow keys step it. Volume is the speaker (the real one on the Spot); brightness is the screen's backlight on the
+// Spot and dims the simulated screen on the PC.
+let brightness = 100;
+function setBrightness(value, save = true) {
+  brightness = clamp(Math.round(Number(value)), 5, 100);
+  if (save) localStorage.setItem('jaxels-brightness', brightness);
+  if (spot) native('setBrightness', brightness);
+  else document.querySelector('.bezel').style.setProperty('--screen', String(.25 + .75 * brightness / 100));
+}
+const sliders = {
+  volume: { get: () => Number($('volume').value), set: (value) => { setVolume(value); native('setVolume', Number($('volume').value)); } },
+  brightness: { get: () => brightness, set: (value) => setBrightness(value) },
+};
+function showLevel(element) {
+  const value = sliders[element.dataset.slider].get();
+  element.style.setProperty('--level', value / 100);
+  element.setAttribute('aria-valuenow', String(Math.round(value)));
+  element.setAttribute('aria-valuetext', `${Math.round(value)}%`);
+  element.classList.toggle('covered', value > 22);
+}
+function syncControls() {
+  const pressed = { mute: muted, night, camera: privateCamera };
+  for (const [name, on] of Object.entries(pressed)) radial.querySelector(`[data-quick=${name}]`).setAttribute('aria-pressed', String(on));
+  radial.querySelectorAll('[data-slider]').forEach(showLevel);
+}
+radial.querySelectorAll('[data-slider]').forEach((element) => {
+  const slider = sliders[element.dataset.slider];
+  let drag = null;
+  element.addEventListener('pointerdown', (event) => {
+    event.preventDefault(); element.focus({ preventScroll: true });
+    element.setPointerCapture(event.pointerId);
+    drag = { id: event.pointerId, y: event.clientY, start: slider.get(), height: element.getBoundingClientRect().height || 1 };
+  });
+  element.addEventListener('pointermove', (event) => {
+    if (drag?.id !== event.pointerId) return;
+    slider.set(clamp(drag.start + (drag.y - event.clientY) / drag.height * 100, 0, 100)); showLevel(element);
+  });
+  const end = (event) => { if (drag?.id === event.pointerId) drag = null; };
+  element.addEventListener('pointerup', end); element.addEventListener('pointercancel', end);
+  element.addEventListener('keydown', (event) => {
+    const step = { ArrowUp: 5, ArrowRight: 5, ArrowDown: -5, ArrowLeft: -5, PageUp: 20, PageDown: -20, Home: -100, End: 100 }[event.key];
+    if (!step) return;
+    event.preventDefault(); slider.set(clamp(slider.get() + step, 0, 100)); showLevel(element);
+  });
+});
+// The menus are laid out in display units: one unit is 1/480 of the round screen, whatever size it is shown at.
+const displayUnit = new ResizeObserver((entries) => {
+  for (const entry of entries) if (entry.contentRect.width) entry.target.style.setProperty('--u', `${entry.contentRect.width / 480}px`);
+});
+displayUnit.observe(radial); displayUnit.observe($('power'));
+{
+  const saved = Number(localStorage.getItem('jaxels-brightness')), system = Number(native('brightness'));
+  if (saved > 0) setBrightness(saved, false);
+  else if (system > 0) brightness = clamp(system, 5, 100);
+}
 
 let pointer, hoverSent = 0;
 // A face asleep from inactivity wakes when you come back (the shell plays a sleepy double blink as it opens).
@@ -701,7 +761,11 @@ document.addEventListener('keydown', (event) => {
 $('push').onclick = () => { void (capture ? finishCapture() : startCapture()); };
 $('mute').onclick = toggleMute;
 $('interrupt').onclick = () => { clearTimeout(alarmTimer); alarmTimer = null; updateFace(true); void interrupt(); };
-function changeVolume(value) { setVolume(value); displayExpression(null, 2250, { action: 'volume', value: Number($('volume').value) }); }
+function changeVolume(value) {
+  setVolume(value);
+  if (quickOpen || powerOpen) { syncControls(); return; }
+  displayExpression(null, 2250, { action: 'volume', value: Number($('volume').value) });
+}
 $('lower-volume').onclick = () => changeVolume(Number($('volume').value) - 8);
 $('upper-volume').onclick = () => changeVolume(Number($('volume').value) + 8);
 $('volume').oninput = () => changeVolume($('volume').value);
@@ -713,11 +777,11 @@ let powerOpen = false, powerFade = false, powerTimer;
 function openPower(open) {
   if (open && quickOpen) openQuick(false);
   powerOpen = open; clearTimeout(powerTimer); power.inert = !open;
-  if (open) { power.hidden = false; powerFade = shellReady; }
+  if (open) { power.hidden = false; powerFade = shellReady; power.classList.toggle('bare', !shellReady); }
   // Without the shell's menu motion (it is still loading), the menu simply appears and disappears.
   if (!shellReady) { power.hidden = !open; power.style.setProperty('--menu-progress', open ? 1 : 0); }
   if (open) { power.querySelector('button').focus({ preventScroll: true }); powerTimer = setTimeout(() => openPower(false), 9000); }
-  sendShell('menu', { open });
+  sendShell('menu', { open, title: 'Power' });
 }
 power.addEventListener('click', (event) => {
   const choice = event.target.closest('[data-power]')?.dataset.power;
@@ -733,7 +797,7 @@ onSpot('key', ({ key }) => {
 onSpot('power-menu', () => openPower(!powerOpen));
 onSpot('resume', () => { wake(); updateFace(true); });
 // Eyes-only by default on the Spot: camera requests are declined until camera privacy is turned off in quick settings.
-if (spot) { privateCamera = true; radial.querySelector('[data-quick=camera]').setAttribute('aria-pressed', 'true'); }
+if (spot) privateCamera = true;
 $('ambient').oninput = () => {
   $('ambient-value').value = `${$('ambient').value}%`; updateFace();
   if (baseMode !== 'night') displayExpression(null, 2250, { action: 'brightness', value: Number($('ambient').value) });

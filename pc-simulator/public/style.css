@@ -51,15 +51,63 @@ button:disabled { opacity: .65; cursor: default; }
 .bezel canvas { touch-action: none; background: transparent; }
 .studio-animation { display: grid; justify-items: start; gap: 6px; padding-bottom: 15px; border-bottom: 1px solid var(--rule); }
 .studio-animation .field-note { margin: 0 0 5px; }
-.radial { background: rgba(7,15,19,.48); opacity: var(--menu-progress, 0);
-  transform: scale(calc(.72 + .28 * var(--menu-progress, 0))); transform-origin: 50% 19%; }
+/* Quick settings and the power menu: a control center inside the shield the shell draws. The overlay itself is clear
+   and fades with the shell's menu progress. --u is one display unit
+   (the round screen is 480 units wide), kept current by app.mjs. */
+.radial { --u: 1px; opacity: var(--menu-progress, 0); background: transparent; }
+.radial.bare { background: rgba(7,15,19,.94); }
 .radial[inert] { pointer-events: none; }
-.radial button { position: absolute; translate: -50% -50%; width: 11%; aspect-ratio: 1; min-width: 42px; border-radius: 50%; border: 1px solid var(--rule); background: var(--raised); color: var(--ink); display: grid; place-items: center; }
-.radial button:hover { background: #435460; }
-.radial img { width: 56%; height: 56%; }
-.at-top { left: 50%; top: 27%; } .at-ne { left: 69%; top: 31%; } .at-right { left: 77%; top: 50%; }
-.at-se { left: 69%; top: 69%; } .at-bottom { left: 50%; top: 77%; } .at-sw { left: 31%; top: 69%; }
-.at-left { left: 23%; top: 50%; } .at-center { left: 50%; top: 50%; font-size: 1.5rem; }
+.radial .tile { position: absolute; margin: 0; left: calc(var(--x) * var(--u)); top: calc(var(--y) * var(--u));
+  width: calc(var(--w) * var(--u)); height: calc(var(--h) * var(--u));
+  /* The shield grows from its neck (240, 35) as the menu opens, so each tile scales about that point with it and stays
+     inside; the tiles then fade in one after another. */
+  --a: clamp(0, var(--menu-progress, 0), 1);
+  transform: translate(calc((240 - var(--x) - var(--w) / 2) * (1 - var(--a)) * var(--u)), calc((35 - var(--y) - var(--h) / 2) * (1 - var(--a)) * var(--u)))
+    scale(var(--a));
+  opacity: clamp(0, calc((var(--menu-progress, 0) - .3 - var(--i, 0) * .07) * 2.6), 1);
+  border: calc(1 * var(--u)) solid rgba(158,226,240,.13); background: rgba(6,16,20,.58); color: #bcf6ff; }
+/* where each tile sits in the shield, in display units (--i is its turn in the reveal) */
+#radial .cc-block { --x: 114; --y: 98; --w: 112; --h: 112; --i: 0; }
+#radial [data-slider="brightness"] { --x: 238; --y: 98; --w: 56; --h: 112; --i: 1; }
+#radial [data-slider="volume"] { --x: 306; --y: 98; --w: 56; --h: 112; --i: 2; }
+#radial .cc-pill[data-quick="settings"] { --x: 136; --y: 220; --w: 100; --h: 46; --i: 3; }
+#radial .cc-pill[data-quick="reboot"], #radial .cc-pill[data-quick="power"] { --x: 244; --y: 220; --w: 100; --h: 46; --i: 4; }
+#radial .cc-close { --x: 218; --y: 280; --w: 44; --h: 44; --i: 5; }
+#power .cc-row { --x: 130; --w: 220; --h: 46; }
+#power [data-power="sleep"] { --y: 98; --i: 0; }
+#power [data-power="restart"] { --y: 152; --i: 1; }
+#power [data-power="off"] { --y: 206; --i: 2; }
+#power .cc-close { --x: 218; --y: 280; --w: 44; --h: 44; --i: 3; }
+.radial svg { fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.radial button { cursor: pointer; padding: 0; font: inherit; color: inherit; }
+.radial button:focus-visible, .cc-slider:focus-visible { outline: calc(2 * var(--u)) solid var(--cyan); outline-offset: calc(2 * var(--u)); }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+/* the brightness slider dims the simulated screen on the PC (on the Spot it sets the real backlight) */
+html:not(.spot) .bezel > :is(iframe, canvas, .radial) { filter: brightness(var(--screen, 1)); }
+/* the connectivity block: four round toggles; a pressed toggle lights up (mic muted in the muted eyes' red) */
+.cc-block { border-radius: calc(26 * var(--u)); display: grid; grid-template-columns: 1fr 1fr; place-items: center; padding: calc(6 * var(--u)); }
+.cc-block button { width: calc(44 * var(--u)); height: calc(44 * var(--u)); border-radius: 50%; border: 0; background: #22383f; display: grid; place-items: center; }
+.cc-block button svg { grid-area: 1 / 1; width: 52%; height: 52%; }
+.cc-block button:hover { background: #2d4952; }
+.cc-block [aria-pressed="true"] { background: var(--cyan); color: #082630; }
+.cc-block [aria-pressed="true"]:hover { background: #bdf5fd; }
+.cc-block [data-quick="mute"][aria-pressed="true"] { background: #f0868f; color: #3b0d12; }
+.cc-block [aria-pressed="true"] .off, .cc-block [aria-pressed="false"] .on { visibility: hidden; }
+/* the sliders: drag up or down anywhere on them, as in iOS */
+.cc-slider { border-radius: calc(22 * var(--u)); overflow: hidden; touch-action: none; cursor: ns-resize; --level: .75; }
+.cc-slider .fill { position: absolute; inset: auto 0 0 0; height: calc(var(--level) * 100%); background: #d7f3f6; }
+.cc-slider svg { position: absolute; left: 50%; bottom: calc(12 * var(--u)); width: calc(24 * var(--u)); height: calc(24 * var(--u)); translate: -50% 0; color: #bcf6ff; }
+.cc-slider.covered svg { color: #12323b; }
+/* labelled tiles: Settings, Replay boot or Power, and the power menu's rows */
+.cc-pill, .cc-row { border-radius: calc(23 * var(--u)); display: flex; align-items: center; justify-content: center; gap: calc(7 * var(--u));
+  font-size: calc(14.5 * var(--u)); font-weight: 600; color: #d7f3f6; }
+.cc-pill svg, .cc-row svg { width: calc(20 * var(--u)); height: calc(20 * var(--u)); flex: none; color: #bcf6ff; }
+.cc-row { justify-content: flex-start; padding-left: calc(20 * var(--u)); gap: calc(12 * var(--u)); font-size: calc(16 * var(--u)); }
+.cc-pill:hover, .cc-row:hover { background: rgba(32,56,64,.8); }
+.cc-row.danger { color: #ffc3c8; } .cc-row.danger svg { color: #f0868f; }
+.cc-close { border-radius: 50%; display: grid; place-items: center; background: rgba(6,16,20,.4); }
+.cc-close svg { width: 52%; height: 52%; }
+html:not(.spot) .spot-only, html.spot .pc-only { display: none; }
 .device-info, .environment { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .device-info { margin-top: 20px; padding: 0 4px 11px; border-bottom: 1px solid var(--rule); }
 .device-info p { color: var(--ink); display: flex; align-items: center; gap: 8px; font-weight: 600; }
@@ -150,7 +198,7 @@ dialog::backdrop { background: #080c0ed9; }
   .device-info { margin-top: 8px; padding-bottom: 4px; }
   .companion { width: min(100%, 640px); margin-inline: auto; }
 }
-@media (max-width: 470px) { .wrap { width: calc(100% - 26px); } .brand { gap: 6px; } .brand span { display: none; } .tabbar { padding-inline: 6px; } .tabbar button { font-size: .85rem; padding-inline: 7px; } .studio-save, .compact-form { grid-template-columns: minmax(0, 1fr); } .mast-inner { min-height: 56px; } .radial button { min-width: 36px; } .bezel { width: min(100%, 218px); } .conversation { min-height: 148px; max-height: 34svh; } .welcome { padding-block: 7px; } .suggestion { padding-inline: 8px; font-size: .81rem; } .tabbar { min-height: 46px; } .tabbar button { min-height: 43px; } .talk .section-title { margin-bottom: 13px; } .device-adjust { padding-top: 2px; } }
+@media (max-width: 470px) { .wrap { width: calc(100% - 26px); } .brand { gap: 6px; } .brand span { display: none; } .tabbar { padding-inline: 6px; } .tabbar button { font-size: .85rem; padding-inline: 7px; } .studio-save, .compact-form { grid-template-columns: minmax(0, 1fr); } .mast-inner { min-height: 56px; } .bezel { width: min(100%, 218px); } .conversation { min-height: 148px; max-height: 34svh; } .welcome { padding-block: 7px; } .suggestion { padding-inline: 8px; font-size: .81rem; } .tabbar { min-height: 46px; } .tabbar button { min-height: 43px; } .talk .section-title { margin-bottom: 13px; } .device-adjust { padding-top: 2px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; } }
 
 /* Spot mode: the launcher on the Echo Spot shows only the round face, edge to edge on the 480 × 480 display. */
@@ -160,7 +208,6 @@ html.spot .workspace { display: block; width: 100%; height: 100%; margin: 0; pad
 html.spot .station { width: 100vmin !important; height: 100vmin; margin: 0 auto; position: relative; top: calc((100vh - 100vmin) / 2); }
 html.spot .bezel { width: 100% !important; padding: 0; border: 0; border-radius: 0; background: #000; box-shadow: none; }
 html.spot .bezel canvas, html.spot .bezel iframe, html.spot .radial { inset: 0; width: 100%; height: 100%; }
-html.spot .radial button { min-width: 0; width: 15%; }
 html.spot :focus-visible { outline: none; }
 
 /* Remote: a paired phone or PC browser editing the Spot's settings. The Spot's face is on the Spot, so the page is all settings. */

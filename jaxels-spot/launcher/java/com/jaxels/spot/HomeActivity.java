@@ -52,6 +52,8 @@ public final class HomeActivity extends Activity {
     private SpotBridge bridge;
     private AudioManager audio;
     private boolean pageLoaded, asleep, powerFired, waiting;
+    /** The brightness slider in quick settings (a window override, so it needs no permission); none until it is moved. */
+    private float brightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
     private final Runnable powerHold = () -> { powerFired = true; send("power-menu", new JSONObject()); };
 
     @Override
@@ -240,10 +242,34 @@ public final class HomeActivity extends Activity {
             asleep = false;
             sleepCover.setVisibility(View.GONE);
             WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+            lp.screenBrightness = brightness;
             getWindow().setAttributes(lp);
             send("resume", new JSONObject());
         });
+    }
+
+    /** The volume slider in quick settings, 0 to 100. The page already shows the level, so nothing is sent back. */
+    void setVolume(double percent) {
+        int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, (int) Math.round(Math.max(0, Math.min(100, percent)) / 100 * max), 0);
+    }
+
+    /** The brightness slider in quick settings, 5 to 100. A sleeping screen stays dark and wakes at this level. */
+    void setBrightness(double percent) {
+        float level = (float) (Math.max(5, Math.min(100, percent)) / 100);
+        ui.post(() -> {
+            brightness = level;
+            if (asleep) return;
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = level;
+            getWindow().setAttributes(lp);
+        });
+    }
+
+    /** Android's own brightness setting as a percentage, the slider's starting point; -1 if it cannot be read. */
+    double systemBrightness() {
+        try { return Math.round(android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS) * 100 / 255.0); }
+        catch (android.provider.Settings.SettingNotFoundException e) { return -1; }
     }
 
     void openSettings(String kind) {
