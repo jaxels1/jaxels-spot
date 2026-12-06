@@ -87,6 +87,23 @@ choose **Check for updates**. A newer version is downloaded,
 checked (checksum, same signing key, no new permissions) and installed silently, then jaxels restarts. No reflashing.
 A release that needs a new system permission says so and needs the new flash zip once.
 
+### Upgrading a Proxmox home server to v0.1.13
+
+The Spot updates itself, but a home server made with `setup-proxmox.sh` from an older release needs two one-time
+steps. A home server set up fresh with v0.1.13 or later already has both: skip this.
+
+Run each script as root in the Proxmox host's **Shell** (in the Proxmox web page, select the host, then **Shell**).
+Paste the whole script: each one is written to be pasted. See the
+[v0.1.13 release notes](https://github.com/jaxels1/jaxels-spot/releases/tag/v0.1.13) for what changed.
+
+- [ ] Optional, for web search on the home server: run
+      [`jaxels-spot/home-server/add-search.sh`](https://github.com/jaxels1/jaxels-spot/blob/v0.1.13/jaxels-spot/home-server/add-search.sh).
+      It ends with "Search is ready on port 8888". Run it before `fix-memory.sh`, so the memory limit counts search.
+- [ ] Run [`jaxels-spot/home-server/fix-memory.sh`](https://github.com/jaxels1/jaxels-spot/blob/v0.1.13/jaxels-spot/home-server/fix-memory.sh)
+      so the server cannot run out of memory. It limits the "spot" container's memory, keeps one model loaded at a
+      time, stops the optional Kokoro voice (jaxels speaks with Piper) and prints memory use before and after.
+- [ ] In jaxels' settings, under Connections, Home server, press **Check home server**.
+
 ## Uninstall
 
 In TWRP, install `jaxels-spot-uninstall.zip`: LineageOS gets its own launcher, boot animation and power button back.
