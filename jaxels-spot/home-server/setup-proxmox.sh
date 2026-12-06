@@ -3,19 +3,20 @@
 # back to when the internet is down or Gemini is out of quota (or always, with the switch on Local):
 #   Thinking  Ollama + granite4:tiny-h                       port 11434
 #   Hearing   Speaches (Whisper) + faster-whisper-base.en    port 8000
-#   Voice     Speaches (Piper) + piper-en_US-ryan-medium     port 8000 (Kokoro, a slower voice, on 8880)
+#   Voice     Speaches (Piper) + piper-en_US-ryan-medium     port 8000 (Kokoro, a slower voice, on 8880 if you start it)
+#   Search    SearXNG (web search, done here in about a second) port 8888
 #
 # Run it as root in the Proxmox host's Shell (web page: the host, then Shell). It needs internet access while it
 # runs (a few GB of downloads). Running it again reuses the "spot" container and only fills in what is missing.
 #
-# Options (environment variables): CORES (default 6), MEMORY in MB (default 12288), DISK in GB (default 40),
+# Options (environment variables): CORES (default 6), MEMORY in MB (default 7168), DISK in GB (default 40),
 # MODEL (default granite4:tiny-h), WHISPER (default Systran/faster-whisper-base.en),
 # VOICE (default speaches-ai/piper-en_US-ryan-medium), STORAGE (default: local-lvm if present, else local),
 # BRIDGE (default vmbr0).
 set -euo pipefail
 
 CORES=${CORES:-6}
-MEMORY=${MEMORY:-12288}
+MEMORY=${MEMORY:-7168}
 DISK=${DISK:-40}
 MODEL=${MODEL:-granite4:tiny-h}
 WHISPER=${WHISPER:-Systran/faster-whisper-base.en}
@@ -45,9 +46,9 @@ else
   pveam list local | grep -q "$TEMPLATE" || pveam download local "$TEMPLATE"
   ID=$(pvesh get /cluster/nextid)
   say "Creating container $ID ($NAME): $CORES cores, $MEMORY MB memory, $DISK GB disk on $STORAGE"
-  pct create "$ID" "local:vztmpl/$TEMPLATE" --hostname "$NAME" --cores "$CORES" --memory "$MEMORY" --swap 2048 \
+  pct create "$ID" "local:vztmpl/$TEMPLATE" --hostname "$NAME" --cores "$CORES" --memory "$MEMORY" --swap 512 \
     --rootfs "$STORAGE:$DISK" --net0 "name=eth0,bridge=$BRIDGE,ip=dhcp" --unprivileged 1 --features nesting=1,keyctl=1 \
-    --onboot 1 --description "jaxels: thinking, hearing and voice for the Echo Spot"
+    --onboot 1 --startup order=1,up=30 --cpuunits 1000 --description "jaxels: thinking, hearing and voice for the Echo Spot"
 fi
 pct status "$ID" | grep -q running || pct start "$ID"
 
@@ -70,6 +71,8 @@ services:
     environment:
       OLLAMA_KEEP_ALIVE: 24h
       OLLAMA_CONTEXT_LENGTH: 8192
+      OLLAMA_MAX_LOADED_MODELS: 1
+      OLLAMA_NUM_PARALLEL: 1
     volumes: [ollama:/root/.ollama]
     restart: unless-stopped
   whisper:
@@ -80,6 +83,12 @@ services:
   kokoro:
     image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
     ports: ["8880:8880"]
+    profiles: [kokoro]
+    restart: unless-stopped
+  searxng:
+    image: searxng/searxng:latest
+    ports: ["8888:8080"]
+    volumes: ["./searxng:/etc/searxng:rw"]
     restart: unless-stopped
 volumes:
   ollama:
@@ -89,8 +98,19 @@ pct exec "$ID" -- mkdir -p /opt/jaxels
 pct push "$ID" "$COMPOSE" /opt/jaxels/compose.yaml
 rm -f "$COMPOSE"
 
-say "Downloading and starting Ollama, Whisper and Kokoro (a few GB, this takes a while)"
-pct exec "$ID" -- bash -c 'cd /opt/jaxels && docker-compose pull && docker-compose up -d'
+# SearXNG's settings: answers in JSON (what jaxels reads), no bot limiter (only the Spot asks), and every search engine
+# gets 2 s at most, so one slow engine cannot hold up an answer. Kept as it is when it already exists.
+say "Setting up web search (SearXNG)"
+pct exec "$ID" -- bash -c 'set -e; mkdir -p /opt/jaxels/searxng; f=/opt/jaxels/searxng/settings.yml
+  [ -s "$f" ] && exit 0
+  key=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d " \n")
+  printf "%s\n" "# jaxels: web search for the Spot (written by setup-proxmox.sh)" "use_default_settings: true" "server:" \
+    "  secret_key: \"$key\"" "  limiter: false" "  image_proxy: false" "search:" "  formats: [html, json]" "  safe_search: 1" \
+    "outgoing:" "  request_timeout: 2.0" "  max_request_timeout: 3.0" > "$f"; chmod 644 "$f"'
+
+say "Downloading and starting Ollama, Whisper and SearXNG (a few GB, this takes a while)"
+# add-search.sh runs SearXNG on its own (jaxels-searxng); compose takes it over from here, on the same port.
+pct exec "$ID" -- bash -c 'docker rm -f jaxels-searxng >/dev/null 2>&1 || true; cd /opt/jaxels && docker-compose pull && docker-compose up -d'
 
 wait_for() { # url, name
   for _ in $(seq 1 90); do pct exec "$ID" -- curl -fsS -o /dev/null "$1" 2>/dev/null && return 0; sleep 2; done
@@ -98,7 +118,7 @@ wait_for() { # url, name
 }
 wait_for http://localhost:11434/api/tags Ollama
 wait_for http://localhost:8000/v1/models Whisper
-wait_for http://localhost:8880/health Kokoro
+wait_for "http://localhost:8888/search?q=test&format=json" SearXNG
 
 say "Downloading the thinking model $MODEL"
 pct exec "$ID" -- bash -c "cd /opt/jaxels && docker-compose exec -T ollama ollama pull '$MODEL'"
@@ -132,7 +152,7 @@ cat <<EOF
 
   On your phone, open jaxels' settings -> Connections -> Home server:
     Address:  $ADDRESS
-  Save, then press "Check home server". It should say Thinking, Hearing and Voice are ready.
+  Save, then press "Check home server". It should say Thinking, Hearing, Voice and Search are ready.
   The Spot also takes its time from here (port 123) when your router blocks internet time.
 
   The container starts by itself when Proxmox starts. Tip: give it a fixed address in your router

@@ -74,7 +74,7 @@ export function openStore(directory) {
       const next = mergeKnown(config, input);
       if (!['demo', ...Object.keys(defaults.providers)].includes(next.provider)) throw new Error('Invalid provider.');
       if (!['modular', 'realtime'].includes(next.mode)) throw new Error('Invalid voice mode.');
-      if (!['auto', 'gemini', 'brave', 'tavily', 'duckduckgo'].includes(next.search.service)) throw new Error('Invalid search provider.');
+      if (!['auto', 'searxng', 'gemini', 'brave', 'tavily', 'duckduckgo'].includes(next.search.service)) throw new Error('Invalid search provider.');
       next.vad = clamp(Number.isFinite(next.vad) ? next.vad : defaults.vad, .005, .16);
       next.webhooks = next.webhooks.filter(record).map((hook, index) => {
         const id = expressionName(hook.id);

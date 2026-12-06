@@ -2,7 +2,8 @@
 # Runs on any always-on machine with Docker on the Spot's network; no GPU needed.
 #   Thinking: Ollama        port 11434  (model: granite4:tiny-h)
 #   Hearing:  Speaches      port 8000   (Whisper model: Systran/faster-whisper-base.en)
-#   Voice:    Speaches      port 8000   (Piper voice: speaches-ai/piper-en_US-ryan-medium; Kokoro, slower, on 8880)
+#   Voice:    Speaches      port 8000   (Piper voice: speaches-ai/piper-en_US-ryan-medium; Kokoro, slower and optional, on 8880)
+#   Search:   SearXNG       port 8888   (web search; needs searxng/settings.yml next to this file, see HOME-SERVER.md)
 # See HOME-SERVER.md next to this file.
 services:
   ollama:
@@ -11,6 +12,8 @@ services:
     environment:
       OLLAMA_KEEP_ALIVE: 24h        # keep the model loaded so the first answer after a quiet spell is not slow
       OLLAMA_CONTEXT_LENGTH: 8192   # room for jaxels' instructions and tools plus the conversation
+      OLLAMA_MAX_LOADED_MODELS: 1   # one model in memory at a time (4.5 GB for granite4:tiny-h, measured)
+      OLLAMA_NUM_PARALLEL: 1        # one question at a time: each extra one would need its own memory
     volumes: [ollama:/root/.ollama]
     restart: unless-stopped
 
@@ -20,9 +23,18 @@ services:
     volumes: [whisper:/home/ubuntu/.cache/huggingface/hub]
     restart: unless-stopped
 
+  # Optional, and off unless asked for (docker-compose --profile kokoro up -d): jaxels speaks with Piper, and Kokoro
+  # would take memory the rest needs.
   kokoro:
     image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
     ports: ["8880:8880"]
+    profiles: [kokoro]
+    restart: unless-stopped
+
+  searxng:
+    image: searxng/searxng:latest
+    ports: ["8888:8080"]
+    volumes: ["./searxng:/etc/searxng:rw"]
     restart: unless-stopped
 
 volumes:

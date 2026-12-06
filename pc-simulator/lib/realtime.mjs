@@ -1,5 +1,5 @@
 import { resample16to24 } from './media.mjs';
-import { animationPrompt, hesitationPrompt, searchPrompt, spokenTime, timePrompt } from './tools.mjs';
+import { animationPrompt, hesitationPrompt, lengthPrompt, searchPrompt, spokenTime, timePrompt } from './tools.mjs';
 import { googleTools, parseArguments, realtimeTools } from './providers.mjs';
 
 export async function openRealtime(config, tools, execute, emit, handsFree = false) {
@@ -18,7 +18,7 @@ export async function openRealtime(config, tools, execute, emit, handsFree = fal
   let receivedBytes = 0, ready = false, closed = false, active = false, currentItem = '', serial = 0;
   let suppressOutput = false, toolRun = new AbortController();
   const cancelTools = () => { toolRun.abort(); toolRun = new AbortController(); };
-  const instructions = `${config.personality}\n${hesitationPrompt} Use tools for real actions. ${animationPrompt(config)} ${searchPrompt} ${timePrompt} Local date and time when this session began: ${spokenTime()}. Do not assume a tool has succeeded before receiving its result.`;
+  const instructions = `${config.personality}\n${hesitationPrompt} Use tools for real actions. ${animationPrompt(config)} ${searchPrompt} ${timePrompt} ${lengthPrompt} Local date and time when this session began: ${spokenTime()}. Do not assume a tool has succeeded before receiving its result.`;
 
   return new Promise((resolve, reject) => {
     const deadline = setTimeout(() => failed(new Error('Realtime handshake timed out. Check the key and model.')), 14000);

@@ -5,9 +5,11 @@
 // error). The home server always speaks: its Piper voice answers in about half a second, a cloud voice takes seconds
 // and is metered. The switch (settings, home server; on the Spot also the quick menu) can also say Local: always the
 // home server; or Cloud: never.
+// It can also search the web (SearXNG): jaxels then searches there on Auto and Local, in about a second, instead of
+// through Gemini's Google Search (about 10 s, and metered). Without it, or when it fails, Gemini's search is used.
 import { lookup } from 'node:dns/promises';
 
-export const HOME_PORTS = { chat: 11434, stt: 8000, tts: 8880 };
+export const HOME_PORTS = { chat: 11434, stt: 8000, tts: 8880, search: 8888 };
 // A home voice is either a Piper voice served by Speaches (its model id, such as speaches-ai/piper-en_US-ryan-medium)
 // or a Kokoro voice name (such as am_michael).
 const PIPER = /^(?:[\w.-]+\/)?piper-[a-z]{2}_[A-Z]{2}-([\w]+)-(?:x_low|low|medium|high)$/;
@@ -119,6 +121,13 @@ export async function checkHome(config) {
       const models = (await ask('/v1/models', HOME_PORTS.stt)).data?.map((model) => model.id) || [];
       return models.includes(home.speechModel) ? { ok: true } : { ok: false, problem: `model ${home.speechModel} is not downloaded` };
     }),
+    // Optional: without it, searches go through Gemini.
+    check('search', async () => {
+      const found = await ask(`/search?${new URLSearchParams({ q: 'jaxels', format: 'json' })}`, HOME_PORTS.search);
+      if (!Array.isArray(found.results)) return { ok: false, problem: 'SearXNG did not answer in JSON' };
+      searchResting = 0; // just set up: use it now, not after the wait a missing search earned
+      return { ok: true };
+    }),
     check('tts', async () => {
       const voice = homeVoice(base, home.voice);
       if (voice.model === 'kokoro') { await ask('/health', HOME_PORTS.tts); return { ok: true }; }
@@ -129,4 +138,35 @@ export async function checkHome(config) {
 }
 
 /** For tests: forget what failed. */
-export function resetHomeState() { resting.chat = resting.stt = resting.tts = 0; reach = { at: 0, ok: true }; }
+export function resetHomeState() { resting.chat = resting.stt = resting.tts = 0; reach = { at: 0, ok: true }; searchResting = 0; }
+
+// ---- web search on the home server (SearXNG) ---------------------------------------------------------------------
+let searchResting = 0;
+/** Whether to search on the home server: one is in use and its search has not failed in the last 5 minutes. */
+export function homeSearchOn(config) { return Boolean(homeOn(config)) && Date.now() >= searchResting; }
+
+const site = (url) => { try { return new URL(url).hostname.replace(/^www[.]/, ''); } catch { return ''; } };
+
+/** A web search on the home server's SearXNG: an instant answer if it has one and the top results, short. Up to 4 s. */
+export async function homeSearch(config, query, signal) {
+  const url = `${homeBase(config)}:${HOME_PORTS.search}/search?${new URLSearchParams({ q: query, format: 'json', language: 'en', safesearch: '1' })}`;
+  try {
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(4000), ...(signal ? [signal] : [])]) });
+    if (!response.ok) throw new Error(`Home search answered HTTP ${response.status}${response.status === 403 ? ' (JSON is off in its settings)' : ''}.`);
+    const found = await response.json();
+    const clip = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+    const results = (found.results || []).filter((item) => item.url && (item.content || item.title)).slice(0, 4)
+      // The site's name, not its address: a long address costs the home model tokens to read and adds nothing.
+      .map((item) => ({ title: clip(item.title, 120), source: site(item.url), snippet: clip(item.content, 300) }));
+    const answer = [...(found.answers || []).map((item) => typeof item === 'string' ? item : item?.answer), ...(found.infoboxes || []).map((box) => box?.content)]
+      .map((text) => clip(text, 500)).find(Boolean) || '';
+    if (!results.length && !answer) throw new Error('Home search found nothing.');
+    return { provider: 'Home search', answer, results };
+  } catch (error) {
+    // Not for a cancelled turn. Otherwise the next searches go elsewhere for 5 minutes, without this wait first: for 30
+    // when nothing listens on the port (SearXNG not set up).
+    const closed = /ECONNREFUSED/.test(`${error.cause?.code} ${error.message}`);
+    if (!signal?.aborted) searchResting = Date.now() + (closed ? 30 : 5) * 60_000;
+    throw error;
+  }
+}

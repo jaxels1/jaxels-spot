@@ -7,7 +7,7 @@ import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openStore, string } from './lib/state.mjs';
 import { complete, getProvider, listModels, parseArguments } from './lib/providers.mjs';
-import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, performancePrompt, searchPrompt, spokenTime, stallLine, timePrompt, toolsFor } from './lib/tools.mjs';
+import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, lengthPrompt, localPerformancePrompt, localSearchPrompt, performancePrompt, searchPrompt, spokenTime, stallLine, timePrompt, toolsFor } from './lib/tools.mjs';
 import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
 import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
@@ -150,7 +150,8 @@ async function turn(session, input) {
     if (signal.aborted) return;
     if (['delta', 'audio', 'speak'].includes(type)) visible = true;
     send(session, type, { ...data, turn: turnId });
-    if (type === 'search_result') { hasSearchAnswer = true; pipeline.append(data.answer); }
+    // A Google Search answer is shown in full, but only its start is read out: the whole of it took a minute to say.
+    if (type === 'search_result') { hasSearchAnswer = true; pipeline.append(firstSentences(data.answer, 2)); }
   };
   const metric = (label) => emit('metric', { label, ms: Math.round(performance.now() - started) });
   const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal);
@@ -291,12 +292,16 @@ async function turn(session, input) {
         : { role: 'user', text };
       // Small home models search the web for nearly everything (a search adds seconds), even when told not to. The note
       // says so for the one question it comes with, which a small model heeds, unlike a rule in its instructions.
-      const searchHint = local && !mayNeedSearch(text) ? ' The next question needs no web search: answer it from your own knowledge.' : '';
+      // Told to keep answers short, it also stopped searching for the news ("I don't have real-time information"),
+      // so a clear ask for something current gets the opposite hint.
+      const searchHint = (!local ? '' : !mayNeedSearch(text) ? ' The next question needs no web search: answer it from your own knowledge.'
+        : mustSearch(text) ? ' The next question needs current information: use web_search for it, then answer from the results.' : '')
+        + (local && !wantsLong(text) ? ' Answer it in one or two short sentences.' : '');
       const timeNote = local ? { role: 'user', text: `(${clock} Not a question: no reply needed.${searchHint})` } : null;
       const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
-      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${animationPrompt(config)} ${performancePrompt()} ${searchPrompt} ${timePrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
+      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
-        const result = await complete(provider, history, system, toolsFor(config), delta, thinking.signal)
+        const result = await complete(provider, history, system, toolsFor(config, local), delta, thinking.signal)
           .catch((error) => { if (quick) return null; error.part ??= 'chat'; throw error; });
         // Nothing is said or done until the words are known.
         if (hearing && !(await hearing)) break;
@@ -307,10 +312,15 @@ async function turn(session, input) {
           break;
         }
         // Models often call a tool without a word first. jaxels still hesitates out loud before slow work.
-        if (firstToken) delta(stallLine(result.calls.map((call) => call.name)));
+        // A search for something that does not change ("what is eBay") is turned down without running: the model
+        // answers from its own knowledge a second later, instead of 10 to 45 s of searching and a paragraph read out.
+        const needless = (call) => call.name === 'web_search' && !mayNeedSearch(text);
+        if (firstToken) delta(stallLine(result.calls.filter((call) => !needless(call)).map((call) => call.name)));
         speakNow(); // What was said before a tool runs is heard before the wait, not after it.
         const results = await Promise.all(result.calls.slice(0, 12).map(async (call) => ({ role: 'tool', id: call.id,
-          name: call.name, providerId: call.providerId, result: await tool(call.name, parseArguments(call.args)) })));
+          name: call.name, providerId: call.providerId, result: needless(call)
+            ? { error: 'No search needed for this. Answer from your own knowledge, in one or two short sentences.' }
+            : await tool(call.name, parseArguments(call.args)) })));
         if (hasSearchAnswer) {
           history.splice(-1, 1, { role: 'assistant', text: 'A sourced Google Search answer was displayed.' });
           break;
@@ -354,8 +364,21 @@ async function turn(session, input) {
 }
 
 // Questions that may need the web: news and other things that change, or asking to look something up.
-const SEARCH_WORDS = /\b(news|latest|recent(ly)?|today|tonight|yesterday|tomorrow|this (week|month|year)|right now|currently|current|price|prices|cost|stocks?|score|scores|won|winning|game|match|playing|release[sd]?|released|update|election|weather|forecast|open|hours|schedule|search|look (it |that )?up|google|browse|web|online|who is|who's|20\d\d)\b/i;
+const SEARCH_WORDS = /\b(news|latest|new|newest|upcoming|still|anymore|near me|nearby|last (night|week|month|year)|next (week|month|year|game)|recent(ly)?|today|tonight|yesterday|tomorrow|this (week|month|year)|right now|currently|current|price|prices|cost|stocks?|score|scores|won|winning|game|match|playing|release[sd]?|released|update|election|weather|forecast|open|hours|schedule|search|look ?up|look (it|that|this|them) up|find out|check online|google|browse|web|online|who is|who's|20\d\d)\b/i;
 export function mayNeedSearch(text) { return SEARCH_WORDS.test(String(text || '')); }
+// A clear ask for something current or to look something up (not just "today" or "game", which may not need the web).
+const MUST_SEARCH = /\b(news|headlines?|latest|look ?up|look (it|that|this|them) up|search|google|browse|online|prices?|stocks?|scores?|who won|results?)\b/i;
+export function mustSearch(text) { return MUST_SEARCH.test(String(text || '')); }
+
+// Asking for something long: a story, a list, steps, more detail. Otherwise a spoken answer is kept to a sentence or two.
+const LONG_WORDS = /\b(story|stories|list|steps|step by step|recipe|instructions|in detail|detailed|details|explain more|tell me more|more about|elaborate|essay|poem|paragraph|everything about|long)\b/i;
+export function wantsLong(text) { return LONG_WORDS.test(String(text || '')); }
+
+// The first sentences of a long text, for reading aloud (a Google Search answer is shown in full).
+export function firstSentences(text, count = 2) {
+  const sentences = String(text || '').replace(/\s+/g, ' ').trim().match(/[^.!?]+(?:[.!?]+(?=\s|$)|$)/g) || [];
+  return sentences.slice(0, count).join(' ').trim();
+}
 
 function sessionFrom(url) {
   const session = sessions.get(url.searchParams.get('client'));

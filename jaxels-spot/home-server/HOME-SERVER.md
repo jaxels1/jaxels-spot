@@ -7,16 +7,21 @@ minute later (15 minutes after a quota error). Nothing to press.
 
 A switch decides this: **Auto** (the above), **Local** (always the home server, even when Gemini works) or **Cloud**
 (never the home server). It is in the Spot's pull-down menu, under Settings and Power, and in the settings page under
-Connections, Home server. Web searches still go out to the internet on Local.
+Connections, Home server.
 
-The home server runs three free programs, all on the CPU (no GPU needed):
+The home server can also search the web (SearXNG): on Auto and Local jaxels then searches there, in about a second,
+instead of through Gemini's Google Search (about 10 s, and metered). SearXNG still asks search engines on the internet
+for results, but from the home server, with no account or key. Without it, Gemini searches as before.
+
+The home server runs four free programs, all on the CPU (no GPU needed):
 
 | Part | Program | Port |
 |---|---|---|
 | Thinking | Ollama with `granite4:tiny-h` | 11434 |
 | Hearing | Speaches (Whisper) with `Systran/faster-whisper-base.en` | 8000 |
 | Voice | Speaches (Piper) with `speaches-ai/piper-en_US-ryan-medium` | 8000 |
-| Another voice (optional, slower) | Kokoro, voice `am_michael` | 8880 |
+| Another voice (optional, slower, off unless you start it) | Kokoro, voice `am_michael` | 8880 |
+| Web search (optional) | SearXNG | 8888 |
 
 It needs to be on the same network as the Spot, always on, with Docker, and about 12 GB of disk.
 Setup needs the internet once, to download the programs and models (a few GB).
@@ -24,11 +29,13 @@ Setup needs the internet once, to download the programs and models (a few GB).
 ## On Proxmox: a container for it
 
 Give it its own container (LXC), next to whatever else the host runs. A container's memory is a limit, not a
-reservation, so it only uses what the models need (about 6–7 GB with `granite4:tiny-h` loaded).
+reservation, so it only uses what the models need (`granite4:tiny-h` takes 4.5 GB loaded, measured). The limits of all
+containers and VMs together, plus about 1.5 GB for Proxmox itself, must fit in the machine's memory: when they do
+not, the host swaps to its disk and stops answering (see "If the server runs out of memory" below).
 
 1. In the Proxmox web page, on the host's `local` storage: **CT Templates → Templates → debian-12-standard → Download**.
-2. **Create CT**: hostname `jaxels-home`, unprivileged, the Debian 12 template, disk 30 GB, 4 cores, memory 10240 MB,
-   swap 1024 MB, network `vmbr0` with DHCP. Before finishing, untick "Start after created".
+2. **Create CT**: hostname `jaxels-home`, unprivileged, the Debian 12 template, disk 30 GB, 4 cores, memory 7168 MB,
+   swap 512 MB, network `vmbr0` with DHCP. Before finishing, untick "Start after created".
 3. Select the container, **Options → Features**, tick **nesting** (Docker needs it). Start the container.
 4. In the container's **Console**, log in as root and install Docker and the setup file:
 
@@ -44,9 +51,14 @@ reservation, so it only uses what the models need (about 6–7 GB with `granite4
 
 ## Set up
 
-1. Copy `compose.yaml` from this folder to the server, open a terminal in its folder and start everything:
+1. Copy `compose.yaml` from this folder to the server and open a terminal in its folder. Write SearXNG's settings
+   (answers in JSON, which jaxels reads; no bot limiter; at most 2 s per search engine), then start everything:
 
    ```sh
+   mkdir -p searxng && printf '%s\n' 'use_default_settings: true' 'server:' \
+     "  secret_key: \"$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')\"" '  limiter: false' '  image_proxy: false' \
+     'search:' '  formats: [html, json]' '  safe_search: 1' 'outgoing:' '  request_timeout: 2.0' '  max_request_timeout: 3.0' \
+     > searxng/settings.yml
    docker compose up -d
    ```
 
@@ -58,18 +70,19 @@ reservation, so it only uses what the models need (about 6–7 GB with `granite4
    curl -X POST http://localhost:8000/v1/models/speaches-ai/piper-en_US-ryan-medium
    ```
 
-   Kokoro downloads nothing more: its voices are inside it.
+   Kokoro is not started, to save memory (it took 1.7 GB, measured); jaxels speaks with Piper. To use a Kokoro voice, start it
+   with `docker compose --profile kokoro up -d`. It downloads nothing more: its voices are inside it.
 
-3. If the server has a firewall, let the Spot's network reach the three ports. On Linux with ufw:
+3. If the server has a firewall, let the Spot's network reach the four ports. On Linux with ufw:
 
    ```sh
-   sudo ufw allow from 192.168.1.0/24 to any port 11434,8000,8880 proto tcp
+   sudo ufw allow from 192.168.1.0/24 to any port 11434,8000,8880,8888 proto tcp
    ```
 
    On Windows (PowerShell as administrator):
 
    ```powershell
-   New-NetFirewallRule -DisplayName "jaxels home server" -Direction Inbound -Protocol TCP -LocalPort 11434,8000,8880 -RemoteAddress 192.168.1.0/24 -Profile Private -Action Allow
+   New-NetFirewallRule -DisplayName "jaxels home server" -Direction Inbound -Protocol TCP -LocalPort 11434,8000,8880,8888 -RemoteAddress 192.168.1.0/24 -Profile Private -Action Allow
    ```
 
    Use your own network's range if it is not 192.168.1.0/24 (the Spot's address is in Android Settings, Wi-Fi).
@@ -77,7 +90,7 @@ reservation, so it only uses what the models need (about 6–7 GB with `granite4
 4. Find the server's address: `hostname -I` on Linux, `ipconfig` on Windows.
 
 5. On your phone, open jaxels' settings, Connections, Home server: enter the address, Save, then **Check home server**.
-   It should say Thinking: ready · Hearing: ready · Voice: ready.
+   It should say Thinking: ready · Hearing: ready · Voice: ready · Search: ready.
 
 6. Optional, if your router blocks internet time (NTP): the Spot forgets the date when unplugged and then asks the
    home server for the time instead. `setup-proxmox.sh` sets this up. Elsewhere, install `chrony` on the server and
@@ -94,13 +107,37 @@ reservation, so it only uses what the models need (about 6–7 GB with `granite4
   Female: `af_heart`, `af_bella`, `af_nicole`, `af_sky`. British: `bm_george`, `bm_lewis`, `bf_emma`.
 - **Hearing model:** `Systran/faster-whisper-base.en` hears a short request in about a second on a CPU.
   `Systran/faster-distil-whisper-small.en` is a little more accurate and takes about twice as long.
-- **Thinking model:** `granite4:tiny-h` (about 4 GB of RAM while loaded) is a mixture of experts: it uses only about
+- **Thinking model:** `granite4:tiny-h` (4.5 GB of RAM while loaded, measured) is a mixture of experts: it uses only about
   1B of its 7B weights per word, so on a CPU it answers in about a second once warm, and calls jaxels' tools reliably.
   It is a small model, though, and sometimes slips on simple sums. `qwen3:8b` (about 6 GB) is smarter but answers
-  about five times slower; pull it like the first one and enter it under Models.
+  about five times slower; pull it like the first one and enter it under Models. Ollama keeps one model in memory
+  at a time, so switching unloads the other.
+
+## If the server runs out of memory
+
+When everything on the machine together needs more memory than it has, Linux moves memory to the disk (swap). On a hard
+disk that is so slow that the host stops answering: the Proxmox page, the containers, jaxels. The disk light stays on.
+If it does not recover within a few minutes, hold the power button.
+
+`fix-memory.sh` (in this folder) keeps it from happening again. Paste it into the Proxmox host's Shell. It shows each
+container's memory before and after, and changes only jaxels' container: Ollama keeps one model in memory and answers
+one question at a time, Kokoro is stopped, the container's limit becomes 7 GB with 512 MB of swap, and it gets first
+call on the CPU and starts first when Proxmox starts. At the end it says whether all running containers and VMs now fit
+in the machine's memory. If they do not, lower another one's memory (its Resources page). `setup-proxmox.sh` sets the
+same limits on a new container.
 
 ## Updating
 
 ```sh
 docker compose pull && docker compose up -d
 ```
+
+On Proxmox, running `setup-proxmox.sh` again does the same, and adds what an older setup lacks (such as search).
+
+### Adding search to a container made before search existed
+
+`add-search.sh` adds only SearXNG to the "spot" container and leaves everything else running. In the Proxmox web
+page, select the host, open **Shell** (logged in as root), and paste the whole of `add-search.sh` (it is written to be
+pasted: the commands sit inside `bash <<'JAXELS' ... JAXELS`, so an error cannot close the Shell). It takes a minute or
+two (it downloads SearXNG, about 200 MB) and ends with "Search is ready on port 8888". Then press **Check home
+server** in jaxels' settings: it should add "Search: ready", and jaxels searches there from then on.

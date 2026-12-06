@@ -129,9 +129,10 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     note('Checking the home server…', false, 'home-server-result');
     await saveHomeServer();
     const { parts } = await api('home-server/check');
-    const label = { chat: 'Thinking', stt: 'Hearing', tts: 'Voice' };
-    const lines = Object.entries(parts).map(([part, status]) => `${label[part]}: ${status.ok ? 'ready' : status.problem}`);
-    note(lines.join(' · '), !Object.values(parts).every((status) => status.ok), 'home-server-result');
+    const label = { chat: 'Thinking', stt: 'Hearing', tts: 'Voice', search: 'Search' };
+    // Search is optional: without it, jaxels searches through Gemini.
+    const lines = Object.entries(parts).map(([part, status]) => `${label[part]}: ${status.ok ? 'ready' : part === 'search' ? 'not set up (optional; Gemini searches instead)' : status.problem}`);
+    note(lines.join(' · '), !Object.entries(parts).every(([part, status]) => status.ok || part === 'search'), 'home-server-result');
   }, 'home-server-result');
 
   $('stt-service').onchange = $('tts-service').onchange = showSpeechFields;

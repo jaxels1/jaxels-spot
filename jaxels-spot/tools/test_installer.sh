@@ -3,7 +3,7 @@
 # Usage: sh tools/test_installer.sh   (after tools/make_flash_zip.py)
 set -u
 cd "$(dirname "$0")/.."
-FLASH=$(ls dist/jaxels-spot-flash-*.zip | tail -1); UNINSTALL=dist/jaxels-spot-uninstall.zip
+FLASH=$(ls dist/jaxels-spot-flash-*.zip | sort -V | tail -1); UNINSTALL=dist/jaxels-spot-uninstall.zip
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 unzip -q -o "$FLASH" -d "$WORK/flash"; unzip -q -o "$UNINSTALL" -d "$WORK/uninstall"
 F="$WORK/flash/files"

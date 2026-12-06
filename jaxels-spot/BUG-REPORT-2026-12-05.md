@@ -168,6 +168,60 @@ you'd like to set?"), on top of hearing the request.
 Gemini's start dropped, typed quick commands never reach the model, a model's timer gets one request, quick changes
 reach the model only as notes.
 
+### 13. "What is eBay?" took up to 48 s and came back as a paragraph (0.1.13)
+**Seen:** questions like "what is eBay" took long, and the answer was a whole paragraph.
+**Measured (home model):** "What is eBay?" searched the web first: 47.6 s, then a paragraph. "What is a black hole?"
+searched too (70 s with the slower turn after). Without a search, answers started in under a second but ran to a
+paragraph ("How do airplanes fly?", 7 s to finish). On the Spot a search went through Gemini's Google Search (about
+10 s), and its whole answer was read out.
+**Fix:**
+- a search for something that does not change is turned down without running: the model gets "no search needed"
+  back at once and answers from its own knowledge, with nothing said while it waits. A question about something
+  current (news, prices, scores, "latest", "look it up"...) still searches;
+- answers are asked to be one or two short sentences, unless you ask for more detail, a list, steps or a story. The
+  home model also gets this with each question, as it ignores rules in its instructions;
+- a Google Search answer is asked to be short, and only its first two sentences are read out (all of it is shown);
+- **searching on the home server**: it can now run SearXNG (port 8888; `setup-proxmox.sh` sets it up). On Auto and
+  Local, jaxels searches there (0.38 to 0.44 s measured), with no key and nothing metered; the model sums up the top
+  results.
+  Without it, or if it fails (then for 5 minutes, or 30 when it is not set up), Gemini's Google Search is used as before. "Check home server" lists
+  Search as optional;
+- weather: a place is looked up once, and a forecast is reused for 10 minutes.
+
+**Result with the home model:** "What is eBay?" 2.0 s, one sentence (was 47.6 s). A black hole 2.8 s, Lincoln
+2.9 s, airplanes 2.3 s; a story still gets a few sentences.
+**Checked:** `work/verify-home-search.mjs` (new, fakes): a current question searches on SearXNG and never asks Gemini,
+"what is eBay" never searches and says nothing while waiting, the short-answer hint (not for a story), and without
+SearXNG Google Search answers with two sentences read out and the next search skips the home server.
+
+### 14. A search on the Spot spun for 30 s and found no answer (0.1.13)
+**Seen:** "Who won the NorCal CCS football championships?" spun for about 10 s, said "let me look that up", spun for
+20 s more, then said only that the Central Coast Section has many champions.
+**Found:** the home model re-read all of its instructions (2,451 tokens) whenever its one saved conversation had been
+replaced (here by a test of mine running at the same time), and the search results were then read the same slow way.
+**Fix:**
+- the home model gets shorter instructions: no face-animation tools, short rules for its face cues, a short search
+  rule (2,451 → 1,214 tokens). Reading them once takes 9.9 s on the home server;
+- search results reach the model as the site name and a short snippet, not long web addresses;
+- an answer from the home model stops after 600 tokens, so a runaway answer cannot hold a turn up;
+- if the results do not answer the question, the model says in one sentence that it could not find it.
+
+**Result on the Spot:** "Let me look that up" at 2.3 s, the answer (the winner and the score) at 8.2 s. The first
+question after an update or restart: 12.7 s.
+
+### 15. The home server froze (5 December)
+**Seen:** after search was added, nothing on the home server answered, not even its Proxmox page; it had to be
+switched off.
+**Found:** the jaxels container was allowed 12 GB and 2 GB of swap on a 16 GB machine that also runs another container
+(8 GB allowed). Ollama could keep up to three models in memory, and Kokoro took 1.7 GB. When the memory filled, the
+host swapped to its hard disk and stopped answering.
+**Fix:** `home-server/fix-memory.sh` (run once in the Proxmox host's Shell): Ollama keeps one model and answers one
+question at a time, Kokoro is stopped, the container is limited to 7 GB with 512 MB of swap, gets first call on the
+CPU and starts first. `setup-proxmox.sh` and `compose.yaml` now do the same for a new container (Kokoro only when
+asked for).
+**Measured:** the jaxels container 5,647 MB in use → 4,613 MB; free on the host 6.1 GB → 7.1 GB; swap unused. The model
+takes 4.5 GB in memory and 34.9 s to load from the hard disk.
+
 ## Found, not fixed in jaxels (outside it)
 
 - **The router blocks the Spot.** Every plain web request from the Spot gets the router's "paused" block page, and
@@ -189,3 +243,11 @@ reach the model only as notes.
 - `pc-simulator/lib/tools.mjs`: world_time, the clock, alarm dates as local times (11); alarm date over seconds, the timer list (12).
 - `pc-simulator/server.mjs`, `pc-simulator/lib/realtime.mjs`: the clock and time rule (11); quick commands in the turn (12).
 - `work/verify-time.mjs`, `work/verify-quick-commands.mjs` (new checks).
+- `pc-simulator/server.mjs`, `pc-simulator/lib/tools.mjs`: needless searches turned down, short answers, search notes
+  (13); shorter instructions for the home model (14).
+- `pc-simulator/lib/home-server.mjs`, `lib/state.mjs`, `public/index.html`, `public/companion.mjs`: home search (13).
+- `pc-simulator/lib/providers.mjs`: short Google Search answers (13), the 600-token cap (14).
+- `jaxels-spot/home-server/`: SearXNG in `setup-proxmox.sh` and `compose.yaml`, `add-search.sh` (new) (13); memory
+  limits and `fix-memory.sh` (new) (15).
+- `jaxels-spot/SPEED.md` (new): every speed measure, with measured times before and after.
+- `work/verify-home-search.mjs` (new check).
