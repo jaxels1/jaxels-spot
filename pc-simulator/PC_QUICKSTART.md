@@ -149,8 +149,8 @@ Choose **Modular speech and text**, paste the provider's key, select a text mode
 
    On Windows, `py -3.11 -m pip install vosk` selects an installed Python 3.11. Find the executable with `py -3.11 -c "import sys; print(sys.executable)"`. On macOS or Linux, use `python3` in both the command and the settings if that is how Python is installed.
 
-2. Download and extract [Vosk small US English](https://alphacephei.com/vosk/models). Pick `vosk-model-small-en-us-0.15` for the example. In **Voice**, paste the extracted model folder's absolute path in **Vosk model folder** and enter the Python executable. Set **Offline wake phrase** to `hello computer` and save.
-3. Choose **Enable offline wake**. When the indicator confirms it is listening locally, say **hello computer**, pause briefly, then speak your command. Energy-based VAD finishes the recording after a pause for PCM-based recognition. Try common words from the model's vocabulary for custom phrases. Use **Vosk offline** as the recognition service if you also want the spoken command transcribed locally.
+2. Download and extract [Vosk small US English](https://alphacephei.com/vosk/models). Pick `vosk-model-small-en-us-0.15` for the example. In **Voice**, paste the extracted model folder's absolute path in **Vosk model folder** and enter the Python executable. Set **Wake phrase** to `hey computer` and save.
+3. Choose **Enable offline wake**. When the indicator confirms it is listening locally, say **hey computer**, pause briefly, then speak your command. Energy-based VAD finishes the recording after a pause for PCM-based recognition. Try common words from the model's vocabulary for custom phrases. Use **Vosk offline** as the recognition service if you also want the spoken command transcribed locally.
 
 ## Configure services and tools
 

@@ -85,7 +85,7 @@ button:disabled { opacity: .65; cursor: default; }
 .radial button:focus-visible, .cc-slider:focus-visible { outline: calc(2 * var(--u)) solid var(--cyan); outline-offset: calc(2 * var(--u)); }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 /* the brightness slider dims the simulated screen on the PC (on the Spot it sets the real backlight) */
-html:not(.spot) .bezel > :is(iframe, canvas, .radial) { filter: brightness(var(--screen, 1)); }
+html:not(.spot) .bezel > :is(iframe, canvas, .radial, .player) { filter: brightness(var(--screen, 1)); }
 /* the connectivity block: four round toggles; a pressed toggle lights up (mic muted in the muted eyes' red) */
 .cc-block { border-radius: calc(26 * var(--u)); display: grid; grid-template-columns: 1fr 1fr; place-items: center; padding: calc(6 * var(--u)); }
 .cc-block button { width: calc(44 * var(--u)); height: calc(44 * var(--u)); border-radius: 50%; border: 0; background: #22383f; display: grid; place-items: center; }
@@ -220,3 +220,155 @@ html.spot :focus-visible { outline: none; }
 /* Remote: a paired phone or PC browser editing the Spot's settings. The Spot's face is on the Spot, so the page is all settings. */
 html.remote .station { display: none; }
 html.remote .workspace { grid-template-columns: minmax(0, 1fr); max-width: 760px; }
+
+/* the music player (player-view.mjs), in the display's 480-unit coordinates like the quick menu. Only its buttons take
+   taps: the rest fall through to the eyes (tap to talk, swipe down for quick settings). */
+.player { --u: 1px; position: absolute; inset: 9px; width: calc(100% - 18px); height: calc(100% - 18px); border-radius: 50%;
+  overflow: hidden; background: #000; pointer-events: none; opacity: 0; transition: opacity .35s ease; }
+html.spot .player { inset: 0; width: 100%; height: 100%; }
+.player.shown { opacity: 1; }
+.player > * { position: absolute; margin: 0; }
+.player-wash { inset: 0; width: 100%; height: 100%; opacity: .95; transition: opacity .6s ease; }
+.player.no-art .player-wash { opacity: 0; }
+/* darker toward the rim and under the words, so the text and controls read on any cover */
+.player::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(circle at 50% 36%, rgba(0,0,0,.08) 0, rgba(0,0,0,.42) 46%, rgba(0,0,0,.78) 74%, #000 100%); }
+.player > :not(.player-wash) { z-index: 1; }
+.player-ring { inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); fill: none; stroke-width: 5; stroke-linecap: round; }
+.player-ring .rest { stroke: rgba(255,255,255,.13); }
+.player-ring .done { stroke: rgba(255,255,255,.88); stroke-dasharray: 1000; stroke-dashoffset: 1000; transition: stroke-dashoffset .3s linear; }
+.player-cover { left: calc(150 * var(--u)); top: calc(58 * var(--u)); width: calc(180 * var(--u)); height: calc(180 * var(--u));
+  border-radius: calc(22 * var(--u)); overflow: hidden; background: linear-gradient(145deg, #2a3d45, #11191d);
+  box-shadow: 0 calc(10 * var(--u)) calc(30 * var(--u)) rgba(0,0,0,.55); display: grid; place-items: center; }
+.player-art { width: 100%; height: 100%; object-fit: cover; grid-area: 1 / 1; transition: opacity .4s ease; }
+.player.no-art .player-art { opacity: 0; }
+.player-note { grid-area: 1 / 1; width: 40%; height: 40%; fill: none; stroke: #9eb4bb; stroke-width: 1.5; stroke-linejoin: round; opacity: 0; }
+.player.no-art .player-note { opacity: 1; }
+.player-title, .player-artist { left: calc(70 * var(--u)); width: calc(340 * var(--u)); text-align: center; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; color: #fff; text-shadow: 0 1px calc(6 * var(--u)) rgba(0,0,0,.5); }
+.player-title { top: calc(254 * var(--u)); font-size: calc(23 * var(--u)); line-height: calc(30 * var(--u)); font-weight: 650; letter-spacing: -.01em; }
+.player-artist { top: calc(286 * var(--u)); font-size: calc(16 * var(--u)); line-height: calc(22 * var(--u)); color: rgba(255,255,255,.7); }
+.player-button { pointer-events: auto; top: calc(338 * var(--u)); width: calc(60 * var(--u)); height: calc(60 * var(--u)); padding: 0; border: 0;
+  border-radius: 50%; background: transparent; color: #fff; display: grid; place-items: center; cursor: pointer;
+  transition: transform .12s ease, background .2s ease; -webkit-tap-highlight-color: transparent; }
+.player-button svg { grid-area: 1 / 1; width: calc(30 * var(--u)); height: calc(30 * var(--u)); fill: currentColor; }
+.player-button[data-music="previous"] { left: calc(118 * var(--u)); }
+.player-button[data-music="next"] { left: calc(302 * var(--u)); }
+.player-button.main { left: calc(204 * var(--u)); top: calc(332 * var(--u)); width: calc(72 * var(--u)); height: calc(72 * var(--u));
+  background: #fff; color: #0c1215; box-shadow: 0 calc(6 * var(--u)) calc(18 * var(--u)) rgba(0,0,0,.4); }
+.player-button.main svg { width: calc(32 * var(--u)); height: calc(32 * var(--u)); }
+.player-button:active { transform: scale(.9); }
+.player-button:not(.main):active { background: rgba(255,255,255,.14); }
+.player .play, .player.paused .pause { display: none; }
+.player.paused .play { display: block; }
+
+/* lyrics (lyrics-view.mjs): the cover, song and artist give way to the lyrics; the controls stay */
+.player-mini { left: calc(120 * var(--u)); top: calc(40 * var(--u)); width: calc(240 * var(--u)); text-align: center; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 600;
+  color: rgba(255,255,255,.62); opacity: 0; transition: opacity .3s ease; }
+.player-lyrics { left: calc(62 * var(--u)); top: calc(62 * var(--u)); width: calc(356 * var(--u)); height: calc(262 * var(--u)); overflow: hidden;
+  opacity: 0; visibility: hidden; transition: opacity .35s ease, visibility 0s .35s;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 74%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 22%, #000 74%, transparent 100%); }
+.player-cover, .player-title, .player-artist { transition: opacity .35s ease, transform .35s ease; }
+.player.lyrics-mode .player-cover, .player.lyrics-mode .player-title, .player.lyrics-mode .player-artist { opacity: 0; transform: scale(.96); }
+.player.lyrics-mode .player-mini { opacity: 1; }
+.player.lyrics-mode .player-lyrics { opacity: 1; visibility: visible; transition: opacity .35s ease; }
+.lyrics-track { position: absolute; left: 0; top: 0; width: 100%; transition: transform .75s cubic-bezier(.2,.85,.25,1); will-change: transform; }
+.lyrics-status { position: absolute; inset: 0; margin: 0; display: grid; place-items: center; text-align: center; padding: 0 calc(30 * var(--u));
+  font-size: calc(18 * var(--u)); line-height: 1.3; font-weight: 600; color: rgba(255,255,255,.72); }
+.lyric { margin: 0 0 calc(12 * var(--u)); text-align: center; font-size: calc(25 * var(--u)); line-height: 1.22; font-weight: 750;
+  letter-spacing: -.01em; overflow-wrap: anywhere;
+  /* the lines away from the sung one: drawn only by their shadow, softer and dimmer with distance */
+  color: transparent; text-shadow: 0 0 var(--soft, 0) rgba(255,255,255,var(--dim, .9));
+  transition: text-shadow .5s ease, transform .5s ease; transform-origin: 50% 50%; }
+.lyric[data-d="1"] { --soft: calc(1.2 * var(--u)); --dim: .5; }
+.lyric[data-d="2"] { --soft: calc(2.4 * var(--u)); --dim: .32; }
+.lyric[data-d="3"] { --soft: calc(3.4 * var(--u)); --dim: .2; }
+.lyric.now { text-shadow: none; transform: scale(1.03); }
+.unsynced .lyric { color: rgba(255,255,255,.88); text-shadow: none; font-size: calc(21 * var(--u)); }
+/* the sung line: each word is lit by a soft edge of light that runs across it as it is sung */
+.lyric.now .w { display: inline-block; color: transparent; -webkit-background-clip: text; background-clip: text; --fill: -20%;
+  background-image: linear-gradient(90deg, #fff calc(var(--fill) - 20%), rgba(255,255,255,.36) calc(var(--fill) + 20%));
+  transition: transform .55s cubic-bezier(.3,1.7,.5,1), text-shadow .4s ease; }
+.lyric.now .w.sung { transform: translateY(calc(-2 * var(--u))); text-shadow: 0 0 calc(10 * var(--u)) rgba(255,255,255,.28); }
+.lyric.now .w.held.holding { transform: translateY(calc(-3 * var(--u))) scale(1.07); text-shadow: 0 0 calc(16 * var(--u)) rgba(255,255,255,.55);
+  transition: transform var(--hold) cubic-bezier(.2,.7,.3,1), text-shadow var(--hold) ease; }
+.lyric:not(.now) .w { display: inline; }
+/* while the eyes are up the sung line is simply lit: no lift, glow or swell to animate */
+.line-only .lyric.now .w { transition: none; transform: none; text-shadow: none; }
+/* a long break: three dots breathe, filling in as the next line comes */
+.lyric.dots { display: flex; justify-content: center; gap: calc(9 * var(--u)); height: calc(30 * var(--u)); align-items: center; text-shadow: none; }
+.lyric.dots i { width: calc(11 * var(--u)); height: calc(11 * var(--u)); border-radius: 50%; background: rgba(255,255,255,var(--dim, .35)); }
+.lyric.dots.now i { background: #fff; opacity: calc(.35 + .65 * var(--gap, 0)); animation: lyric-breathe 2.4s ease-in-out infinite; }
+.lyric.dots.now i:nth-child(2) { animation-delay: .25s; } .lyric.dots.now i:nth-child(3) { animation-delay: .5s; }
+@keyframes lyric-breathe { 0%, 100% { transform: scale(.82); } 50% { transform: scale(1.12); } }
+.lyrics-button { left: calc(196 * var(--u)); top: calc(414 * var(--u)); width: calc(88 * var(--u)); height: calc(32 * var(--u)); border-radius: calc(16 * var(--u));
+  display: flex; align-items: center; justify-content: center; gap: calc(5 * var(--u)); background: rgba(255,255,255,.12);
+  color: rgba(255,255,255,.85); font: 600 calc(13 * var(--u)) / 1 inherit; }
+.lyrics-button svg { width: calc(16 * var(--u)); height: calc(16 * var(--u)); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.lyrics-button[aria-pressed="true"] { background: #fff; color: #0c1215; }
+
+/* while jaxels listens, thinks or talks over music: the player dims and the eyes pop up over it (app.mjs) */
+.player-dim { inset: 0; background: #000; opacity: 0; transition: opacity .25s ease; z-index: 2 !important; pointer-events: none; }
+.player.dimmed .player-dim { opacity: .62; }
+.bezel.eyes-over iframe { z-index: 3; background: transparent; animation: eyes-pop .28s cubic-bezier(.3,1.45,.5,1) both; }
+.bezel.eyes-over.eyes-leaving iframe { animation: eyes-drop .2s ease-in both; }
+@keyframes eyes-pop { 0% { opacity: 0; transform: scale(.8); } 60% { opacity: 1; } 100% { opacity: 1; transform: scale(1); } }
+@keyframes eyes-drop { 0% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(.88); } }
+
+/* the vinyl style (vinyl-view.mjs; settings: Music player, Style). While a song plays the screen is quiet: a big record
+   lit from behind in the cover's colours, and the song's name. A tap brings the controls back: the record shrinks into
+   the cover's place, the words move up and the buttons pop in, then they fold away again after a few seconds. */
+.player-glow, .player-vinyl { display: none; }
+.player.vinyl .player-glow, .player.vinyl .player-vinyl { display: block; }
+.player.vinyl .player-wash, .player.vinyl .player-cover, .player.vinyl::after { display: none; }
+.player.vinyl .player-ring .done { stroke: var(--glow-rim, rgba(255,255,255,.88)); }
+.player-glow { inset: 0; width: 100%; height: 100%; transform-origin: 50% 41.667%;
+  transition: transform .55s cubic-bezier(.22,1,.36,1) .12s, opacity .5s ease; }
+.player.vinyl.open .player-glow { transform: translateY(calc(-54 * var(--u))) scale(.78); transition-delay: 0s; }
+.player.vinyl.lyrics-mode .player-glow { opacity: .35; }
+.glow { position: absolute; border-radius: 50%; opacity: 0; will-change: transform, opacity; transition: opacity .8s ease; }
+.player.reactive .glow, .player.reactive .vinyl-rim { transition: none; }
+.glow-a { left: calc(75 * var(--u)); top: calc(35 * var(--u)); width: calc(330 * var(--u)); height: calc(330 * var(--u));
+  background: radial-gradient(circle closest-side, var(--ga1) 0, var(--ga1) 74%, var(--ga5) 86%, var(--ga0) 100%); }
+.glow-b { left: calc(85 * var(--u)); top: calc(45 * var(--u)); width: calc(310 * var(--u)); height: calc(310 * var(--u));
+  background: radial-gradient(circle closest-side, var(--gb1) 0, var(--gb1) 74%, var(--gb5) 86%, var(--gb0) 100%); }
+.glow-haze { left: calc(20 * var(--u)); top: calc(-20 * var(--u)); width: calc(440 * var(--u)); height: calc(440 * var(--u));
+  background: radial-gradient(circle closest-side, var(--ga1) 0, var(--ga1) 50%, var(--ga5) 75%, var(--ga0) 100%); }
+.player-vinyl { left: calc(108 * var(--u)); top: calc(68 * var(--u)); width: calc(264 * var(--u)); height: calc(264 * var(--u));
+  transition: transform .55s cubic-bezier(.22,1,.36,1) .12s, opacity .35s ease; }
+.player.vinyl.open .player-vinyl { transform: translateY(calc(-54 * var(--u))) scale(.727); transition-delay: 0s; }
+.player.vinyl.lyrics-mode .player-vinyl { opacity: 0; transform: translateY(calc(-54 * var(--u))) scale(.7); }
+.vinyl-disc, .vinyl-sheen { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.vinyl-disc { will-change: transform; }
+.vinyl-rim { position: absolute; inset: calc(-.6 * var(--u)); border-radius: 50%; border: calc(1.8 * var(--u)) solid var(--glow-rim, #fff);
+  opacity: 0; transition: opacity .8s ease; }
+.player.vinyl .player-title, .player.vinyl .player-artist { transition: transform .55s cubic-bezier(.22,1,.36,1) .12s, opacity .35s ease; }
+.player.vinyl:not(.open) .player-title, .player.vinyl:not(.open) .player-artist { transform: translateY(calc(96 * var(--u))); }
+.player.vinyl.open .player-title, .player.vinyl.open .player-artist { transition-delay: 0s; }
+.player.vinyl .player-button { transition: transform .3s ease, opacity .2s ease, background .2s ease; }
+.player.vinyl:not(.open) .player-button { opacity: 0; transform: scale(.4); pointer-events: none; }
+.player.vinyl.popping .player-button { transition: transform .45s cubic-bezier(.34,1.56,.64,1), opacity .25s ease, background .2s ease; }
+.player.vinyl.popping [data-music="previous"] { transition-delay: .16s; }
+.player.vinyl.popping [data-music="toggle"] { transition-delay: .22s; }
+.player.vinyl.popping [data-music="next"] { transition-delay: .28s; }
+.player.vinyl.popping .lyrics-button { transition-delay: .34s; }
+
+/* Microphone mode (mic-screen.mjs): a microphone in place of the eyes; red and crossed out while muted. */
+.mic-screen { --u: 1px; position: absolute; inset: 9px; width: calc(100% - 18px); height: calc(100% - 18px); border-radius: 50%;
+  background: #000; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  opacity: 0; transition: opacity .3s ease; }
+html.spot .mic-screen { inset: 0; width: 100%; height: 100%; }
+.mic-screen.shown { opacity: 1; }
+.mic-icon { width: calc(150 * var(--u)); height: calc(150 * var(--u)); margin-top: calc(26 * var(--u)); fill: none; stroke: #fff;
+  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: stroke .25s ease, opacity .25s ease; }
+.mic-screen.muted .mic-icon { stroke: #ff5b52; }
+.mic-screen[data-phase="waiting"] .mic-icon, .mic-screen[data-phase="connecting"] .mic-icon,
+.mic-screen[data-phase="ending"] .mic-icon { animation: mic-wait 1.6s ease-in-out infinite; }
+.mic-screen[data-phase="ended"] .mic-icon { opacity: .5; }
+@keyframes mic-wait { 0%, 100% { opacity: .35; } 50% { opacity: .8; } }
+.mic-caption { margin: calc(20 * var(--u)) 0 0; font-size: calc(22 * var(--u)); line-height: 1.25; font-weight: 600; color: #fff;
+  max-width: calc(330 * var(--u)); text-align: center; }
+.mic-screen.muted .mic-caption { color: #ff8a83; }
+.mic-hint { margin: calc(8 * var(--u)) 0 0; min-height: calc(20 * var(--u)); font-size: calc(15 * var(--u)); color: rgba(255,255,255,.5); }

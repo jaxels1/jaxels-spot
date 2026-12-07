@@ -83,6 +83,13 @@ public final class HomeActivity extends Activity {
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
         root.addView(sleepCover, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
+        // Android shows its bars for a few seconds after a swipe from the screen's edge, even in full screen (no app can
+        // turn that off): the moment they come up, they are put away again. While jaxels is in front they are empty
+        // anyway (SystemUi.lock: no back, home or recents buttons, no clock or icons).
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (hasWindowFocus() && insets.isVisible(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars())) view.post(this::hideSystemBars);
+            return view.onApplyWindowInsets(insets);
+        });
 
         configureWeb();
         bridge = new SpotBridge(this);

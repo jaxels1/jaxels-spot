@@ -125,14 +125,22 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
       note(said[value('home-server-use')], false, 'home-server-result');
     } catch (error) { note(error.message, true, 'home-server-result'); }
   });
+  // Auto / Home / Relay takes effect at once; what is in use shows below it (showInternet, also on every change).
+  $('internet-use').addEventListener('change', async () => {
+    // 'Checking' first: what is used then arrives from the brain (showInternet), possibly before save() returns.
+    try { note('Checking the internet…', false, 'internet-result'); await save({ internet: { use: value('internet-use') } }); }
+    catch (error) { note(error.message, true, 'internet-result'); }
+  });
+  $('internet-form').addEventListener('submit', (event) => event.preventDefault());
   action($('check-home-server'), async () => {
     note('Checking the home server…', false, 'home-server-result');
     await saveHomeServer();
     const { parts } = await api('home-server/check');
-    const label = { chat: 'Thinking', stt: 'Hearing', tts: 'Voice', search: 'Search' };
-    // Search is optional: without it, jaxels searches through Gemini.
-    const lines = Object.entries(parts).map(([part, status]) => `${label[part]}: ${status.ok ? 'ready' : part === 'search' ? 'not set up (optional; Gemini searches instead)' : status.problem}`);
-    note(lines.join(' · '), !Object.entries(parts).every(([part, status]) => status.ok || part === 'search'), 'home-server-result');
+    const label = { chat: 'Thinking', stt: 'Hearing', tts: 'Voice', search: 'Search', music: 'Music' };
+    // Search and music are optional: without search, jaxels searches through Gemini; without music, it plays none.
+    const optional = { search: 'not set up (optional; Gemini searches instead)', music: 'not set up (optional; add-music.sh adds it)' };
+    const lines = Object.entries(parts).map(([part, status]) => `${label[part]}: ${status.ok ? 'ready' : optional[part] || status.problem}`);
+    note(lines.join(' · '), !Object.entries(parts).every(([part, status]) => status.ok || optional[part]), 'home-server-result');
   }, 'home-server-result');
 
   $('stt-service').onchange = $('tts-service').onchange = showSpeechFields;
@@ -147,6 +155,16 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     note('Voice settings saved.', false, 'voice-result');
   }, 'voice-result');
   action($('wake'), toggleWake, 'voice-result');
+  // The music player's look is saved as soon as it is picked; the Spot's screen changes at once (app.mjs, 'settings').
+  function showPlayerSetting() { $('player-reactive').disabled = value('player-style') !== 'vinyl'; }
+  $('player-style').onchange = $('player-reactive').onchange = async () => {
+    showPlayerSetting();
+    try {
+      const { settings } = await api('settings', { player: { style: value('player-style'), reactive: $('player-reactive').checked } });
+      state.settings = settings;
+      note(settings.player.style === 'vinyl' ? `Vinyl player${settings.player.reactive ? ', reactive' : ''}.` : 'Default player.', false, 'player-result');
+    } catch (error) { note(error.message, true, 'player-result'); }
+  };
   action($('handsfree'), toggleHandsFree, 'voice-result');
   action($('speaker-test'), async () => { await audio.tone('test'); note('Played a test tone.', false, 'voice-result'); }, 'voice-result');
   action($('refresh-devices'), async () => {
@@ -331,19 +349,32 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   async function load() {
     Object.assign(state, await api('state'));
     const c = state.settings;
+    showInternet(state.internet);
     $('provider').value = c.provider; $('mode').value = c.mode; showProvider(c.provider); showConnection();
     const values = { 'stt-service': c.stt.service, 'stt-model': c.stt.model, 'stt-url': c.stt.url, 'tts-service': c.tts.service,
       'tts-model': c.tts.model, 'tts-url': c.tts.url, 'tts-voice': c.tts.voice, personality: c.personality, 'wake-phrase': c.wakePhrase,
       language: c.language, vad: c.vad, 'vosk-model': c.offline.model, 'vosk-python': c.offline.python,
       'home-server-use': c.homeServer.use, 'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel,
-      'home-server-speech': c.homeServer.speechModel };
+      'home-server-speech': c.homeServer.speechModel, 'internet-use': c.internet.use };
     for (const [id, setting] of Object.entries(values)) $(id).value = setting;
     $('pop-gate').checked = c.popGate;
+    $('player-style').value = c.player.style; $('player-reactive').checked = c.player.reactive; showPlayerSetting();
     showAnimationSetting(); creativeToggle.disabled = false;
     $('alarm-sound-options').hidden = !state.hasAlarmSound;
     audio.microphone = localStorage.getItem('jaxels-mic') || ''; audio.speaker = localStorage.getItem('jaxels-speaker') || '';
     showSpeechFields(); fillIntegrations(); seeExpression('neutral', builtins.neutral); showRecords(); onTimer(state.alarms);
   }
 
-  return { load, selectTab, receiveExpression, refreshRecords };
+  /** What the Internet setting is doing now ({ use, route, home, relay } from lib/internet.mjs). */
+  function showInternet(now) {
+    if (!now) return;
+    const missing = 'The relay does not answer: is the Spot plugged into the computer by USB, with relay.mjs running there?';
+    const [text, bad] = now.route === 'relay'
+      ? (now.relay === false ? ['Using the relay, but it does not answer: is the Spot plugged into the computer by USB, with relay.mjs running there?', true] : ['Using the relay: the internet comes through the computer on USB.', false])
+      : now.use === 'auto' && now.home === false ? [`The home network has no internet. ${missing}`, true]
+      : ['Using the home network.', false];
+    note(text, bad, 'internet-result');
+  }
+
+  return { load, selectTab, receiveExpression, refreshRecords, showInternet };
 }

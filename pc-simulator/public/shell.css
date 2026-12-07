@@ -101,3 +101,7 @@ html.embedded, .embedded body { width: 100%; height: 100%; margin: 0; background
 .embedded .mast, .embedded .controls, .embedded .screen > :not(.bezel), .embedded .bezel > :not(canvas) { display: none !important; }
 .embedded .layout, .embedded .screen, .embedded .bezel { display: block; position: relative; inset: auto; width: 100%; height: 100%; max-width: none; margin: 0; padding: 0; border: 0; box-shadow: none; background: #000; }
 .embedded .bezel canvas { inset: 0; width: 100%; height: 100%; }
+
+/* see-through (shell-motion.mjs): with music loaded, only the eyes are drawn, over the player */
+html.embedded.see-through, .embedded.see-through body, .embedded.see-through .layout, .embedded.see-through .screen,
+.embedded.see-through .bezel, .embedded.see-through .bezel canvas { background: transparent !important; }

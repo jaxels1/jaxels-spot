@@ -70,6 +70,25 @@ export class AudioIO {
     }
   }
 
+  // The wake chime: two quick, soft, rising notes when jaxels hears its wake phrase, so you know it is listening.
+  // Synthesized here like the boop; about a quarter of a second.
+  async chime() {
+    await this.init();
+    const context = this.context, at = context.currentTime + .012, out = context.createGain();
+    out.connect(this.gain);
+    let left = 2;
+    for (const [frequency, delay] of [[660, 0], [990, .09]]) {
+      const tone = context.createOscillator(), level = context.createGain(), start = at + delay;
+      tone.type = 'sine'; tone.frequency.setValueAtTime(frequency, start);
+      level.gain.setValueAtTime(0, start);
+      level.gain.linearRampToValueAtTime(.25, start + .01);
+      level.gain.exponentialRampToValueAtTime(.001, start + .16);
+      tone.connect(level).connect(out);
+      tone.onended = () => { tone.disconnect(); level.disconnect(); if (--left === 0) { out.disconnect(); this.idleSoon(); } };
+      tone.start(start); tone.stop(start + .18);
+    }
+  }
+
   async setSpeaker(id) {
     this.speaker = id;
     if (this.context?.setSinkId) await this.context.setSinkId(id).catch((error) => this.onError(error.message));

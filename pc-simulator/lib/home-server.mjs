@@ -5,11 +5,11 @@
 // error). The home server always speaks: its Piper voice answers in about half a second, a cloud voice takes seconds
 // and is metered. The switch (settings, home server; on the Spot also the quick menu) can also say Local: always the
 // home server; or Cloud: never.
-// It can also search the web (SearXNG): jaxels then searches there on Auto and Local, in about a second, instead of
+// It can also play music (lib/music.mjs, port 8890) and search the web (SearXNG): jaxels then searches there on Auto and Local, in about a second, instead of
 // through Gemini's Google Search (about 10 s, and metered). Without it, or when it fails, Gemini's search is used.
 import { lookup } from 'node:dns/promises';
 
-export const HOME_PORTS = { chat: 11434, stt: 8000, tts: 8880, search: 8888 };
+export const HOME_PORTS = { chat: 11434, stt: 8000, tts: 8880, search: 8888, music: 8890 };
 // A home voice is either a Piper voice served by Speaches (its model id, such as speaches-ai/piper-en_US-ryan-medium)
 // or a Kokoro voice name (such as am_michael).
 const PIPER = /^(?:[\w.-]+\/)?piper-[a-z]{2}_[A-Z]{2}-([\w]+)-(?:x_low|low|medium|high)$/;
@@ -72,8 +72,18 @@ export function rest(part, error) {
   if (!quota && /fetch failed|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|timed? ?out|TimeoutError/i.test(`${error?.message} ${error?.cause?.code}`)) reach = { at: Date.now(), ok: false };
 }
 
-/** Whether the internet looks reachable: a name lookup for Google's API host, answered within 2.5 s, cached for 30 s. */
+// What the Internet setting (lib/internet.mjs) last found: true, false, or null when it has not checked. It asks a web
+// page, through the relay when that is used, so it is surer than a name lookup: a router that blocks the internet can
+// still answer name lookups.
+let internetNow = () => null;
+/** Gives cloudReachable the Internet setting's last finding. */
+export function useInternetStatus(get) { internetNow = get; }
+
+/** Whether the internet looks reachable: what the Internet setting found, else a name lookup for Google's API host,
+ * answered within 2.5 s, cached for 30 s. */
 export async function cloudReachable(resolve = lookup) {
+  const known = internetNow();
+  if (typeof known === 'boolean') return known;
   if (Date.now() - reach.at < 30_000) return reach.ok;
   let ok;
   try {
@@ -127,6 +137,11 @@ export async function checkHome(config) {
       if (!Array.isArray(found.results)) return { ok: false, problem: 'SearXNG did not answer in JSON' };
       searchResting = 0; // just set up: use it now, not after the wait a missing search earned
       return { ok: true };
+    }),
+    // Optional: music (lib/music.mjs) plays only from here.
+    check('music', async () => {
+      const health = await ask('/health', HOME_PORTS.music);
+      return health.ok ? { ok: true } : { ok: false, problem: 'the music service is not ready' };
     }),
     check('tts', async () => {
       const voice = homeVoice(base, home.voice);

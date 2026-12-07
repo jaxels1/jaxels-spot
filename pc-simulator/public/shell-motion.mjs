@@ -6,7 +6,8 @@ import { tuneExpression, sequenceAnimation, normalizeGesture, gestureNames, morp
 const QR_MATRIX = ["1111111001000100101111111", "1000001011011111001000001", "1011101001110011101011101", "1011101011010110001011101", "1011101000101000101011101", "1000001010100101001000001", "1111111010101010101111111", "0000000000001010100000000", "1111101111101110010101010", "1100100011000000000100010", "1011011011011001000111011", "1111010001110011101000001", "0000001011011111111010111", "1110110110101100100101010", "1010111110101011110101011", "1011110100101000110101001", "1010101010000100111110100", "0000000011011111100011100", "1111111011101100101011111", "1000001000101000100011000", "1011101010010101111111100", "1011101011111111011010111", "1011101011001001010100101", "1000001010101000101111001", "1111111011000100010111111"];
 const $ = (id) => document.getElementById(id);
 const canvas = $('dial');
-const ctx = canvas.getContext('2d', { alpha: false });
+// With alpha: the eyes can be drawn see-through over the music player (seeThrough); otherwise each frame starts black.
+const ctx = canvas.getContext('2d');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const embedded = window.parent !== window;
 const C = 240, SAFE = 210, TAU = Math.PI * 2, N = 43;
@@ -1385,7 +1386,14 @@ function decorate(now,dt) {
   }
 }
 
+// While the music player fully covers the eyes (app.mjs, 'covered'), the frame loop stops: the Spot's CPU goes to the
+// player instead. 'covered' false starts it again, and so does pulling the quick menu (which needs the eyes to draw it).
+// With music loaded the eyes are drawn see-through ('see-through'), so they can pop up over the dimmed player.
+let shellCovered=false, shellLooping=true, seeThrough=false;
+function resumeFrames() { shellCovered=false; if (!shellLooping) { shellLooping=true; lastFrame=0; requestAnimationFrame(update); } }
 function update(now) {
+  if (shellCovered) { shellLooping=false; return; }
+  window.jaxelsFrames=(window.jaxelsFrames||0)+1; // for checks: frames drawn
   fitCanvas();
   const dt=Math.min(.035,(now-(lastFrame||now))/1000); lastFrame=now;
   if (state.timer && now>=state.timer.end) {
@@ -1492,7 +1500,8 @@ function update(now) {
   if (mode==='boot-return' && (reduceMotion.matches || age>230 && materials.every((part,i)=>part.settled(idleCanonical[i])) && Math.abs(ui.value[2])<.012)) {
     materials.forEach((part,i)=>part.snap(idleCanonical[i]));ui.snap([0,0,0,0]);gaze.snap([0,0]);bootCommit=true;
   }
-  ctx.fillStyle='#000';ctx.fillRect(0,0,480,480);ctx.save();
+  if (seeThrough) ctx.clearRect(0,0,480,480); else { ctx.fillStyle='#000';ctx.fillRect(0,0,480,480); }
+  ctx.save();
   ctx.beginPath();ctx.arc(C,C,SAFE,0,TAU);ctx.clip();
   menuGlass(ui.value[0]);
   if(mode==='dial')strokeCircle(C,C,183,dialEnd,1.32,[31,52,60],4.5*ui.value[2],0);
@@ -1582,6 +1591,9 @@ if (embedded) {
   window.addEventListener('message',(event)=>{
     if (event.origin!==location.origin || event.source!==window.parent) return;
     const data=event.data;
+    if (data?.jaxelsShell==='covered') { if (data.covered) shellCovered=true; else resumeFrames(); return; }
+    if (data?.jaxelsShell==='see-through') { seeThrough=Boolean(data.on); document.documentElement.classList.toggle('see-through',seeThrough); return; }
+    if (data?.jaxelsShell==='menu-drag' || data?.jaxelsShell==='menu') resumeFrames();
     if (data?.jaxelsShell==='hello') {
       window.parent.postMessage({jaxelsShell:'ready'},location.origin);
     } else if (data?.jaxelsShell==='base') {

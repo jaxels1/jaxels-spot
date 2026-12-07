@@ -152,3 +152,84 @@ export function confirmation(calls, results, now = new Date()) {
   }
   return lines.join(' ');
 }
+
+// ---- music (lib/music.mjs) ----------------------------------------------------------------------------------------
+// "play <something>" searches YouTube Music through the home server; the rest act on what is playing. Games and the
+// like ("play a game", "play trivia") still go to the model.
+const PLAY = /^(?:play|put on|shuffle|listen to|i want to (?:hear|listen to)|let's (?:hear|listen to)|let me hear)(?: (?:me|us))? (.+)$/;
+// "Play" said across the room can come back from Whisper as another word ("Put the song kick by the ocean", "Quail
+// song I just made by Bruce" on the Spot, Dec 2026). Before "song" or "track" it can only have been "play".
+const MISHEARD_PLAY = /^(?:put|quail|flay|clay|lay|pray|played|plays|plate|place|blame|blay|plague) (?=(?:the |a )?(?:song|track)\b)/;
+const NOT_MUSIC = /\b(?:game|games|trivia|quiz|joke|jokes|riddle|riddles|pretend|hide and seek|rock paper scissors|tic tac toe|(?:20|twenty) questions|i spy|with me|a trick|dead|fair|it cool|it safe|catch)\b/;
+const RESUME = /^(?:resume|unpause|continue|play|keep playing|play (?:the )?music(?: again)?|(?:resume|continue|unpause) (?:the |my )?(?:music|song|playback))$/;
+const PAUSE = /^(?:pause|pause (?:the |this |my )?(?:music|song|track|it|playback)|hold (?:the )?music)$/;
+const STOP = /^(?:stop|stop (?:the |this |my )?(?:music|song|track|playing|playback|it)|turn (?:off|the music off)|turn off (?:the |this )?(?:music|song)|music off|quiet|be quiet|silence|enough)$/;
+const NEXT = /^(?:skip|next|skip (?:this|it|the song|this song|this track|the track|this one|ahead)|next (?:song|track|one)|play (?:the )?next (?:song|track|one)|(?:i )?don't like this(?: song| one)?)$/;
+const BACK = /^(?:previous|go back|back|previous (?:song|track|one)|last (?:song|track)|play (?:the )?(?:previous|last) (?:song|track|one)(?: again)?|replay|restart (?:the |this )?(?:song|track)|start (?:the |this )?(?:song|track) (?:again|over))$/;
+const LYRICS = /^(?:(?:show|open|display|put up|turn on)(?: me)?(?: the)? lyrics|lyrics|what are the (?:lyrics|words))$/;
+const COVER = /^(?:(?:hide|close|turn off)(?: the)? lyrics|(?:show|go back to)(?: me)? the (?:cover|album art|album cover|player))$/;
+const WHAT = /^(?:what(?:'s| is) (?:this|that|playing|this song|the song|that song|this track|this music)|what(?:'s| is) playing(?: right)?(?: now)?|what song (?:is (?:this|that|playing)|was that)|who (?:is this|sings this|is singing|is playing|is this by|made this)|what am i listening to|name (?:this|that) (?:song|track)|what(?:'s| is) the name of (?:this|that) song)$/;
+
+// "some jazz music" → "jazz music"; "music", "something", "some songs" → popular songs.
+// "the song best day ever" → "best day ever"; "a song by queen" → "queen". "play the song" alone (the name was cut off:
+// the Spot stopped listening at a pause) → '' (ask which song).
+const NAMED = /^(?:(?:the|a|this|that) )?(?:song|track|tune)(?: (?:called|named|titled))?(?: by)?(?: |$)/;
+// A question or a request is not the name of a song.
+const NOT_A_SONG = /^(?:what|what's|who|who's|when|where|why|how|is|are|can|could|would|will|do|does|did|should|set|tell|turn|show|open|call|remind|cancel (?:the|my)|stop|pause)\b/;
+const NO_SONG = /^(?:never ?mind|nothing|cancel|forget it|no|nope|none|no thanks)$/;
+// Asking jaxels to choose ("something you recommend", "your favorite song", "surprise me") or asking for a feeling or
+// a moment ("happy music", "something upbeat", "songs to study to") goes to the model: it picks something specific and
+// plays it with its play_music tool. Searched word for word, "something you recommend" found a song called that.
+const MOODS = 'happy|sad|chill|chilled|calm|relaxing|relaxed|upbeat|energetic|hype|cheerful|mellow|sleepy|romantic|angry|moody|cozy|cosy|focus|study|studying|workout|gym|party|dance|danceable|feel good|uplifting|peaceful|soothing|motivating|motivational|summer|rainy day|road trip|sunday|morning|bedtime|dinner';
+const CHOOSE = new RegExp(String.raw`\b(?:recommend\w*|suggest\w*|you (?:like|love|pick|choose|think|want|enjoy)|your (?:favou?rite|pick|choice|taste)|surprise me|whatever you|something (?:good|nice|fun|new|different|cool|for|to|that|like)|anything (?:good|for|to|that)|(?:music|songs?|tunes) (?:for|to) )|^(?:something|anything|some) (?:${MOODS})\b|\b(?:${MOODS}) (?:music|songs?|tunes|vibes|playlist|beats|stuff)\b`);
+function musicQuery(said) {
+  const query = said.replace(/ (?:on|from) (?:youtube(?: music)?|spotify|the radio)$/, '').replace(/^(?:some|any|a few|a bit of|something) /, '').trim();
+  if (/^(?:music|songs|something|anything|tunes|a song|whatever|the music)$/.test(query)) return 'top hits';
+  return query.replace(NAMED, '').trim();
+}
+
+/** What was said without the wake phrase in front: "Hey computer. Play best day of my life" → "Play best day of my
+ * life". The recording starts the moment the wake phrase is heard, and the end of it can still be in the recording
+ * (on the Spot, Dec 6 2026). With nothing after it, the words are left as they were. */
+export function withoutWake(text, phrase) {
+  const words = plain(phrase || '').split(' ').filter(Boolean);
+  if (!words.length) return text;
+  const escape = (word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const lead = new RegExp(`^[^a-z0-9]*(?:(?:hey|hi|ok|okay)[^a-z0-9]+)?${words.map(escape).join('[^a-z0-9]+')}\\b[^a-z0-9]*`, 'i');
+  return String(text).replace(lead, '') || text;
+}
+
+/** A music request read for certain: { music: action, query?, reply? }, or null. music is the page's player:
+ * { track: { title, artist }, playing } or null when nothing is loaded. */
+export function musicCommand(text, music, askedSong = false) {
+  const said = plain(text), loaded = Boolean(music?.track);
+  if (WHAT.test(said)) {
+    if (!loaded) return { music: 'none', reply: 'Nothing is playing right now.' };
+    const { title, artist } = music.track;
+    return { music: 'none', reply: `This is ${title}${artist ? ` by ${artist}` : ''}.` };
+  }
+  if (loaded) {
+    if (PAUSE.test(said)) return { music: 'pause' };
+    if (STOP.test(said)) return { music: 'stop' };
+    if (NEXT.test(said)) return { music: 'next' };
+    if (BACK.test(said)) return { music: 'previous' };
+    if (RESUME.test(said)) return { music: 'resume' };
+    if (LYRICS.test(said)) return { music: 'lyrics' };
+    if (COVER.test(said)) return { music: 'cover' };
+  }
+  const play = PLAY.exec(said.replace(MISHEARD_PLAY, 'play '));
+  if (play && CHOOSE.test(play[1])) return null;
+  if (play && !NOT_MUSIC.test(said)) {
+    const query = musicQuery(play[1]);
+    if (!query) return { music: 'ask', reply: 'Which song?' };
+    if (query.length <= 120) return { music: 'play', query };
+  }
+  // The answer to "Which song?": a short reply is the song's name.
+  if (askedSong && said && said.split(' ').length <= 10 && !NOT_MUSIC.test(said) && !NOT_A_SONG.test(said)) {
+    if (NO_SONG.test(said)) return { music: 'none', reply: 'Okay.' };
+    if (CHOOSE.test(said)) return null;
+    const query = musicQuery(said);
+    if (query) return { music: 'play', query };
+  }
+  return null;
+}

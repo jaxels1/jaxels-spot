@@ -1,6 +1,6 @@
 """Builds the jaxels launcher APK for the Echo Spot without Gradle.
 
-  py -3 -I tools/build_apk.py [--runtime DIR] [--frames DIR] [--keystore FILE] [--out DIR]
+  py -3 -I tools/build_apk.py [--runtime DIR] [--frames DIR] [--wake DIR] [--keystore FILE] [--out DIR]
 
 Inputs:
   launcher/          AndroidManifest.xml, java/, res/
@@ -9,6 +9,8 @@ Inputs:
   --runtime          Node runtime for armeabi-v7a from tools/node_runtime.py (default ../../work/spot-runtime/armeabi-v7a)
   --frames           loading-light PNGs for assets/boot/loop (default build/bootanimation/part1 from
                      tools/render_bootanimation.cjs; without them the launcher draws the lights itself)
+  --wake             the wake word (default ../../work/oww-downloads): onnxruntime-android-*.aar from Maven Central,
+                     openWakeWord's melspectrogram.onnx and embedding_model.onnx (its release v0.5.1) and the word's model
   --keystore         release key (default ../../work/spot-signing/jaxels-spot.p12, created on first build).
                      Keep it and its password file backed up and out of the repo: the Spot only accepts updates
                      signed with the key it was flashed with.
@@ -35,6 +37,7 @@ WORK = ROOT.parent.parent / 'work'
 PACKAGE = 'com.jaxels.spot'
 REPO = 'jaxels1/jaxels-spot'
 ABI = 'armeabi-v7a'
+WAKE_MODEL = 'computer_v2.onnx'  # the same name as WakeWord.MODEL
 EPOCH = (1980, 1, 1, 0, 0, 0)  # fixed timestamps: the same inputs give the same APK
 
 # The brain is whitelisted file by file so nothing personal (keys, chats, memory) can slip into a public release.
@@ -53,6 +56,34 @@ def run(*args, **kwargs):
     if result.returncode:
         fail(f'{Path(str(args[0])).name} failed:\n{result.stdout}{result.stderr}')
     return result.stdout
+
+
+def wake_parts(folder, build):
+    """The wake word: ONNX Runtime (its Java classes and native libraries for the Spot) and openWakeWord's models,
+    its two shared ones and the word's own (assets/wake/)."""
+    def one(pattern):
+        found = sorted(folder.glob(pattern))
+        if not found:
+            fail(f'{folder} has no {pattern}: download it first (see --wake)')
+        return found[-1]
+    aar = one('onnxruntime-android-*.aar')
+    jar, libs = build / f'{aar.stem}.jar', {}
+    with zipfile.ZipFile(aar) as z:
+        jar.write_bytes(z.read('classes.jar'))
+        for name in z.namelist():
+            if name.startswith(f'jni/{ABI}/') and name.endswith('.so'):
+                libs[Path(name).name] = z.read(name)
+    if set(libs) != {'libonnxruntime.so', 'libonnxruntime4j_jni.so'}:
+        fail(f'expected libonnxruntime.so and libonnxruntime4j_jni.so for {ABI}, found {sorted(libs)}')
+    models = {name: one(name).read_bytes() for name in ('melspectrogram.onnx', 'embedding_model.onnx', WAKE_MODEL)}
+    notices = '\n'.join([
+        '', '', f'---- Wake word: ONNX Runtime ({aar.stem}), openWakeWord models, {WAKE_MODEL} ----',
+        'ONNX Runtime: Copyright Microsoft Corporation, MIT License, https://github.com/microsoft/onnxruntime',
+        'openWakeWord melspectrogram.onnx and embedding_model.onnx (release v0.5.1): Copyright David Scripka,',
+        'Apache License 2.0, https://github.com/dscripka/openWakeWord (https://www.apache.org/licenses/LICENSE-2.0)',
+        f'{WAKE_MODEL} ("computer", "hey computer"): Home Assistant wake words community collection, MIT License,',
+        'https://github.com/fwartner/home-assistant-wakewords-collection', ''])
+    return jar, libs, models, notices
 
 
 def sdk_tools():
@@ -130,6 +161,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--runtime', type=Path, default=WORK / 'spot-runtime' / ABI)
     parser.add_argument('--frames', type=Path, default=ROOT / 'build' / 'bootanimation' / 'part1')
+    parser.add_argument('--wake', type=Path, default=WORK / 'oww-downloads')
     parser.add_argument('--keystore', type=Path, default=Path(os.environ.get('JAXELS_KEYSTORE') or WORK / 'spot-signing' / 'jaxels-spot.p12'))
     parser.add_argument('--out', type=Path, default=ROOT / 'dist')
     args = parser.parse_args()
@@ -162,9 +194,11 @@ def main():
         '--java', gen, '--version-code', code, '--version-name', name, '--min-sdk-version', 30,
         '--target-sdk-version', 30, '-o', base, build / 'res.zip')
 
+    wake_jar, wake_libs, wake_models, wake_notices = wake_parts(args.wake, build)
+
     # Java to dex.
     sources = sorted(gen.rglob('*.java')) + sorted((LAUNCHER / 'java').rglob('*.java'))
-    run(jdk_tool('javac'), '--release', '17', '-encoding', 'UTF-8', '-Xlint:-options', '-classpath', tools['android.jar'],
+    run(jdk_tool('javac'), '--release', '17', '-encoding', 'UTF-8', '-Xlint:-options', '-classpath', os.pathsep.join(map(str, [tools['android.jar'], wake_jar])),
         '-d', classes, *sources)
     jar = build / 'classes.jar'
     with zipfile.ZipFile(jar, 'w') as z:
@@ -172,7 +206,7 @@ def main():
             z.write(c, c.relative_to(classes).as_posix())
     dex = build / 'dex'
     dex.mkdir()
-    run(tools['d8'], '--release', '--min-api', 30, '--lib', tools['android.jar'], '--output', dex, jar)
+    run(tools['d8'], '--release', '--min-api', 30, '--lib', tools['android.jar'], '--output', dex, jar, wake_jar)
 
     brain = build / 'brain.zip'
     count = pack_brain(brain)
@@ -190,9 +224,13 @@ def main():
         notices = args.runtime / 'THIRD_PARTY_NOTICES.txt'
         if not notices.exists():
             fail(f'{notices} is missing; rebuild the runtime with tools/node_runtime.py build')
-        out.writestr(entry('assets/THIRD_PARTY_NOTICES.txt', True), notices.read_bytes())
+        out.writestr(entry('assets/THIRD_PARTY_NOTICES.txt', True), notices.read_bytes() + wake_notices.encode('utf-8'))
+        for model_name, data in wake_models.items():
+            out.writestr(entry(f'assets/wake/{model_name}', True), data)
         for lib in libs:
             out.writestr(entry(f'lib/{ABI}/{lib.name}', True), lib.read_bytes())
+        for lib_name, data in sorted(wake_libs.items()):
+            out.writestr(entry(f'lib/{ABI}/{lib_name}', True), data)
     aligned = build / 'aligned.apk'
     run(tools['zipalign'], '-p', '-f', '4', unsigned, aligned)
 
@@ -210,7 +248,7 @@ def main():
             'certificateSha256': cert.group(1) if cert else None}
     (args.out / 'jaxels-spot.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
     print(f'jaxels-spot {name} ({code}): {apk} {apk.stat().st_size / 1e6:.1f} MB')
-    print(f'  brain files {count}, native libs {len(libs)}, loading frames {len(frames)}')
+    print(f'  brain files {count}, native libs {len(libs) + len(wake_libs)}, loading frames {len(frames)}, wake model {WAKE_MODEL}')
     print(f'  sha256 {digest}')
 
 

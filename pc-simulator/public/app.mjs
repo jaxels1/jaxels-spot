@@ -1,10 +1,14 @@
 import { native, onSpot, remote, spot, uuid } from './spot.mjs';
 import { qrMatrix } from './qr.mjs';
 import { AudioIO, base64, rms } from './audio.mjs';
+import { heard } from './endpoint.mjs';
 import { builtins, clamp } from './eye-dsl.mjs';
 import { DEFAULT_REACTION_MS, ExpressionLifecycle } from './expression-lifecycle.mjs';
 import { installCompanion } from './companion.mjs';
 import { showSearchResult } from './search-result.mjs';
+import { MusicPlayer } from './music.mjs';
+import { createPlayerView } from './player-view.mjs';
+import { createMicScreen } from './mic-screen.mjs';
 import { TextPerformer, cueFilter, firstImpression, parseCue } from './performance.mjs';
 import { normalizeGesture, tuneExpression } from './agent-eyes.mjs';
 
@@ -15,9 +19,15 @@ const client = uuid();
 const state = { settings: null, expressions: builtins, alarms: [], memory: [] };
 const startup = matchMedia('(prefers-reduced-motion: reduce)');
 let online = false, muted = false, night = false, privateCamera = false, played = false, serviceState = 'idle';
-let currentTurn = '', reply = null, nativeUser = null, shown = null, alarmTimer;
+let currentTurn = '', reply = null, nativeUser = null, shown = null, alarmTimer, listenAgain = false;
 let capture = null, recognition = null, offline = false, handsFree = false, readyNative = false, nativeOpening = null;
 let camera = null, wakeCooldown = 0, lastInteraction = performance.now();
+// The wake phrase on the Spot: what the launcher was last asked to listen for ('' = not listening), and until when the
+// chime it plays when it hears it must not count as you speaking.
+let wakeAsked = null, wakeStrict = false, chimeUntil = 0, music = null, playerView = null, menuPulled = false;
+// Microphone mode (below, at askedMicMode): { phase: waiting | connecting | on | ending, muted }, or null.
+let micState = null, micCovered = false, micWaiting = 0, micEnding = 0;
+const micScreen = remote ? null : createMicScreen($('mic-screen'));
 const transmissions = { realtime: { pending: 0, task: Promise.resolve(), epoch: 0 }, wake: { pending: 0, task: Promise.resolve(), epoch: 0 } };
 
 function note(text, error = false, id = 'feedback') {
@@ -70,6 +80,8 @@ window.addEventListener('message', (event) => {
   if (event.origin !== location.origin || event.source !== shell.contentWindow) return;
   if (event.data?.jaxelsShell === 'menu-progress') {
     const amount = clamp(event.data.amount, 0, 1);
+    // A finger pulling the menu down brings the eyes back from the music player, so the shield shows as it opens.
+    if ((amount > .02) !== menuPulled) { menuPulled = amount > .02; updateFace(); }
     // The power menu shares the shell's menu motion; it is shown and hidden by openPower.
     if (powerFade) {
       power.style.setProperty('--menu-progress', amount);
@@ -125,6 +137,89 @@ function updateFace(force = false) {
       sendShell('reaction', shown.visual);
     }
   }
+  syncWake(); music?.duck();
+  // With music loaded, the player is in front while jaxels is idle; while it listens, thinks or talks, the player dims
+  // and the eyes pop up over it. A menu takes the player away. Without music nothing here changes the eyes.
+  if (playerView) playerView.want(!music.track || micState || quickOpen || powerOpen || menuPulled ? 'off'
+    : ['idle', 'night', 'timer', 'muted'].includes(mode) ? 'idle' : 'busy');
+  syncMicScreen();
+}
+
+// On the Spot, the launcher listens for the wake phrase (WakeWord: Vosk, on the Spot itself, nothing sent anywhere)
+// whenever jaxels can be woken: not while it records, speaks or rings an alarm, and never while muted, so only one of
+// them holds the microphone and jaxels never wakes itself. An empty phrase in the settings turns it off.
+function syncWake() {
+  if (!spot || remote) return;
+  const phrase = String(state.settings?.wakePhrase || '').trim();
+  const want = phrase && online && !muted && !micState && !capture && !handsFree && !played && !audio.pending && !alarmTimer ? phrase : '';
+  // While music plays, its singing can sound like the wake word: the launcher then needs to be surer (WakeWord.strict).
+  const strict = Boolean(music?.track && music.element && !music.element.paused);
+  if (strict !== wakeStrict) { wakeStrict = strict; native('wakeStrict', strict); }
+  if (want === wakeAsked) return;
+  wakeAsked = want;
+  native('wakeListen', want);
+}
+
+// Microphone mode (PcMic in the launcher): the Spot's microphone becomes a microphone of the PC it is plugged into by
+// USB, through the jaxels relay there (VB-Cable's "CABLE Output"), asked for with the model's microphone_mode tool. It
+// starts once jaxels has finished its answer, pauses the music, and keeps the wake word off: the microphone is the PC's.
+// A tap ends it; the mute button mutes it; the relay stopping or the cable coming out ends it in the launcher.
+const MIC_TROUBLE = {
+  'no-relay': 'Start the jaxels relay on the PC, with the Spot plugged in by USB.',
+  'no-cable': 'The PC needs VB-Audio Virtual Cable for microphone mode.',
+  'not-windows': 'Microphone mode needs a Windows PC.',
+  'no-permission': 'jaxels may not use the microphone.',
+  mic: 'The microphone stopped.',
+  'relay-lost': 'The PC stopped taking the microphone.',
+};
+function askedMicMode({ id, on }) {
+  const answer = (result) => { void api('mic-mode', { id, ...result }).catch(() => {}); };
+  if (!on) { answer({ on: false }); endMic(); return; }
+  if (remote || typeof window.JaxelsSpot?.micMode !== 'function') {
+    answer({ error: spot && !remote ? 'This jaxels app is too old for microphone mode: update it.' : 'Microphone mode works only on the Spot itself, plugged into the PC by USB.' });
+    return;
+  }
+  answer({ on: true });
+  if (micState) return;
+  micState = { phase: 'waiting', muted: false, asked: performance.now() };
+  updateFace(); startMicWhenQuiet();
+}
+function startMicWhenQuiet() {
+  clearTimeout(micWaiting);
+  if (micState?.phase !== 'waiting') return;
+  const talking = currentTurn || played || audio.pending || performer.busy || ['thinking', 'speaking'].includes(serviceState);
+  if (talking && performance.now() - micState.asked < 30000) { micWaiting = setTimeout(startMicWhenQuiet, 250); return; }
+  stopAllVoice();
+  if (music?.playing) music.command({ action: 'pause' });
+  micState.phase = 'connecting';
+  updateFace(); // the wake word lets the microphone go
+  native('micMode', true, false, 0);
+}
+function endMic() {
+  if (!micState) return;
+  clearTimeout(micWaiting);
+  if (micState.phase === 'waiting') { micState = null; updateFace(); return; }
+  if (micState.phase === 'ending') return;
+  micState.phase = 'ending'; updateFace();
+  native('micMode', false, false, 0);
+  // The launcher says "off" once the USB port is back; if it never does, the page lets go anyway.
+  micEnding = setTimeout(() => { if (micState?.phase === 'ending') { micState = null; updateFace(); micScreen?.hide(); } }, 20000);
+}
+function syncMicScreen() {
+  if (!micScreen) return;
+  if (micState) micScreen.show(micState);
+  const cover = Boolean(micState);
+  if (cover === micCovered) return;
+  micCovered = cover;
+  // Behind the microphone the eyes stop drawing (as behind the music player).
+  if (cover) { showEyes('normal'); sendShell('covered', { covered: true }); } else sendShell('covered', { covered: false });
+}
+
+function heardWakePhrase() {
+  if (micState) return;
+  chimeUntil = performance.now() + 400;
+  void audio.chime().catch(() => {});
+  void startCapture(true);
 }
 
 function displayExpression(spec, duration, { action, value, name, agent = false, onReturn } = {}) {
@@ -161,6 +256,12 @@ const audio = new AudioIO(onMic, (playing) => {
   else speechGap = setTimeout(() => setPlayed(false), 450);
   if (!playing && !audio.pending) afterSpeech.splice(0).forEach((fn) => fn());
 }, (message) => { note(message, true); log(message); }, (sample) => sendShell('speech-motion', sample));
+// Music (public/music.mjs) plays on the Spot's own page only, never on a paired phone. It is much quieter while jaxels
+// listens or rings, and quieter while it talks.
+music = new MusicPlayer({ api, log, note,
+  level: () => audio.volume * (capture || alarmTimer ? .1 : played || audio.pending || currentTurn ? .25 : 1),
+ });
+music.onState = () => syncWake();
 
 // A voiced turn performs each sentence as its audio starts; a text-only turn performs the words as they stream in.
 const voicedTurn = (data) => Boolean(data.turn) && state.settings?.tts.service !== 'off';
@@ -260,12 +361,9 @@ function onMic(bytes) {
   if (offline && !capture && !handsFree) sendChunk('wake', bytes);
   if (handsFree) { if (readyNative) sendChunk('realtime', bytes); return; }
   if (!capture || capture.browser) return;
-  if (power >= state.settings.vad) { capture.lastSpeech = now; capture.spoke = true; }
   if (capture.native && readyNative) sendChunk('realtime', bytes);
   else if (capture.chunks.length < 430) capture.chunks.push(bytes);
-  if (now - capture.at > 30000 || capture.auto && ((capture.spoke && now - capture.lastSpeech > (capture.pause || 720)) || (!capture.spoke && now - capture.at > 6100))) {
-    void finishCapture();
-  }
+  if (heard(capture, power, now, state.settings.vad, now >= chimeUntil)) void finishCapture();
 }
 
 function bubble(side, initial = '') {
@@ -295,7 +393,7 @@ jumpLatest.onclick = () => { scrollTalk(true); conversation.focus({ preventScrol
 function interrupt(send = true, preserveCapture = false) {
   requestEpoch++; resetPerformance();
   const playedMs = audio.heardMs();
-  searches.clear(); audio.interrupt(); currentTurn = ''; reply = null; nativeUser = null;
+  searches.clear(); audio.interrupt(); currentTurn = ''; reply = null; nativeUser = null; listenAgain = false;
   if (!preserveCapture) discardCapture();
   setMode('idle');
   if (send && online) return api('interrupt', { playedMs }).catch((error) => log(error.message));
@@ -345,7 +443,7 @@ async function openNative(continuous = false) {
 }
 
 async function startCapture(automatic = false) {
-  if (!online || !state.settings || capture) return;
+  if (!online || !state.settings || capture || micState) return;
   if (muted) { note('Unmute the microphone first.', true); return; }
   if (handsFree) { void interrupt(true, true); return; }
   const settings = state.settings;
@@ -357,8 +455,9 @@ async function startCapture(automatic = false) {
     note(spot ? 'Listening needs a Gemini key: add it in Connections from your phone.'
       : 'Browser speech is unavailable here. Select a speech service in Voice, or use Chrome or Edge.', true); return;
   }
-  // Tapped on the Spot, listening ends after a second of quiet: long enough for a breath between words.
-  const recording = { native, auto: automatic, pause: spot ? 1000 : 720, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' && Boolean(BrowserRecognition) };
+  // On the Spot, listening ends after 1.3 s of quiet: long enough for a breath or a pause between words ("play…
+  // best day of my life"). See endpoint.mjs.
+  const recording = { native, auto: automatic, pause: spot ? 1300 : 720, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' && Boolean(BrowserRecognition) };
   capture = recording;
   useStandardFace(); buttonSpeech(true); setMode('listening'); note('');
   try {
@@ -452,6 +551,8 @@ function stopAllVoice() {
 }
 
 function toggleMute() {
+  // In microphone mode the mute button mutes what the computer hears.
+  if (micState) { micState.muted = !micState.muted; native('micMute', micState.muted); updateFace(); return; }
   muted = !muted;
   if (muted) { void interrupt(); stopAllVoice(); }
   $('mute').setAttribute('aria-pressed', String(muted)); $('mute').setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
@@ -536,12 +637,28 @@ function receive(event) {
       performer.finish(); staged(() => { searches.clear(); works.clear(); updateFace(); });
       // Once the last word is heard, the eyes hand the turn over: eye contact, held longer with a tilt after a question.
       if (reply) staged(() => sendShell('attend', { kind: asked ? 'question' : 'yield', ms: asked ? 4800 : 1800 }));
-      currentTurn = ''; reply = null; nativeUser = null; setMode('idle'); break;
+      currentTurn = ''; reply = null; nativeUser = null; setMode('idle');
+      // jaxels asked something it needs at once ("Which song?"): once it has said it, it listens for the answer.
+      if (listenAgain) {
+        listenAgain = false;
+        const until = performance.now() + 15000;
+        const again = () => {
+          if (capture || muted || currentTurn) return;
+          if (played || audio.pending || performer.busy) { if (performance.now() < until) setTimeout(again, 200); return; }
+          void startCapture(true);
+        };
+        setTimeout(again, 300);
+      }
+      break;
     }
+    case 'listen-again': listenAgain = !remote; break;
     case 'error': resetPerformance(); searches.clear(); currentTurn = ''; note(data.message, true); log(data.message); setMode('idle');
       if (baseMode !== 'muted') sendShell('gesture', { gesture: 'droop', strength: .5, duration_ms: 1200, source: 'auto' });
+      if (data.title && spot && !remote) sendShell('notice', { text: data.title, subtitle: data.hint, ms: 6000 });
       break;
     case 'log': log(data.text); break;
+    case 'internet': state.internet = data; companion.showInternet(data); break;
+    case 'settings': if (data.player && state.settings) { state.settings.player = data.player; playerView?.style(data.player); } break;
     case 'voice_error':
       note(data.message, true);
       if (spot && !remote) sendShell('notice', { text: data.title, subtitle: data.hint, ms: 6000 });
@@ -557,11 +674,17 @@ function receive(event) {
       break;
     case 'wake':
       if (offline && !capture && !muted && performance.now() > wakeCooldown) {
-        wakeCooldown = performance.now() + 1500; void startCapture(true);
+        wakeCooldown = performance.now() + 1500; heardWakePhrase();
       }
       break;
-    case 'alarm': if (remote) { log(`${data.alarm.kind} fired · ${data.alarm.label}`); void companion.refreshRecords(); } else playAlarm(data.alarm); break;
+    case 'music':
+      if (remote) break;
+      if (data.action === 'lyrics' || data.action === 'cover') playerView?.lyrics(data.action === 'lyrics');
+      else music.command(data);
+      break;
+    case 'alarm': if (micState) endMic(); if (remote) { log(`${data.alarm.kind} fired · ${data.alarm.label}`); void companion.refreshRecords(); } else playAlarm(data.alarm); break;
     case 'alarms_changed': case 'memory_changed': void companion.refreshRecords(); break;
+    case 'mic_mode': askedMicMode(data); break;
     case 'camera':
       if (privateCamera) { void api('camera', { id: data.id, decline: true }).catch(() => {}); break; }
       camera = data; $('camera-question').textContent = data.question;
@@ -620,6 +743,8 @@ function handOff() {
   if (!spot || handedOff) return;
   handedOff = true;
   native('pageReady');
+  // A page loaded again while the launcher was still in microphone mode: it ends, so the two agree.
+  native('micMode', false, false, 0);
 }
 if (spot) setTimeout(handOff, 15000);
 
@@ -790,9 +915,13 @@ function releasePointer(event, cancelled = false) {
   if (cancelled || gesture.edge || Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) * gesture.scale > 22) return;
   // On the Spot a tap talks, like the action button on a smart speaker: tap, speak, and it stops listening when you
   // stop talking. Tapping while it listens sends right away; tapping while it talks or thinks stops it.
+  // In microphone mode a tap anywhere ends it.
+  if (micState) { endMic(); return; }
   if (spot && capture?.auto) { void finishCapture(); return; }
   if (currentTurn || played || searches.size || serviceState === 'thinking') { void interrupt(); return; }
   if (shown?.visual.action === 'qr') { useStandardFace(); return; }
+  // The vinyl player (quiet while a song plays) shows or hides its controls on a tap; holding still talks.
+  if (playerView?.tap()) return;
   if (spot && !muted && !gesture.talking) { void startCapture(true); return; }
   const box = canvas.getBoundingClientRect();
   displayExpression(null, 950, { action: 'pet', value: [(event.clientX - box.left) * 480 / box.width, (event.clientY - box.top) * 480 / box.height] });
@@ -827,6 +956,30 @@ $('volume').oninput = () => changeVolume($('volume').value);
 // The mute button mutes the mics (in software: the Spot has no hardware cut-off on LineageOS). Holding it opens the power menu.
 const power = $('power');
 let powerOpen = false, powerFade = false, powerTimer;
+// The eyes with the music player (player-view.mjs): 'normal' the usual eyes view; 'hidden' behind the player and not
+// drawn at all (their frame loop stops); 'over' popped up over the dimmed player, drawn see-through.
+let eyesLeaving = 0;
+function showEyes(state) {
+  const bezel = shell.parentElement;
+  clearTimeout(eyesLeaving);
+  if (state === 'over') {
+    sendShell('see-through', { on: true }); sendShell('covered', { covered: false });
+    bezel.classList.remove('eyes-leaving'); bezel.classList.add('eyes-over');
+  } else if (state === 'hidden') {
+    if (!bezel.classList.contains('eyes-over')) { sendShell('see-through', { on: true }); sendShell('covered', { covered: true }); return; }
+    // The eyes drop away first, then stop.
+    bezel.classList.add('eyes-leaving');
+    eyesLeaving = setTimeout(() => { bezel.classList.remove('eyes-over', 'eyes-leaving'); sendShell('covered', { covered: true }); }, 220);
+  } else {
+    bezel.classList.remove('eyes-over', 'eyes-leaving');
+    sendShell('see-through', { on: false }); sendShell('covered', { covered: false });
+  }
+}
+// The music player screen (after powerOpen and displayUnit exist: updateFace reads them for it).
+if (!remote) {
+  playerView = createPlayerView($('player'), music, { api, onEyes: showEyes });
+  displayUnit.observe($('player'));
+}
 function openPower(open) {
   if (open && quickOpen) openQuick(false);
   if (open) { radial.hidden = true; radial.style.setProperty('--menu-progress', 0); }
@@ -874,7 +1027,32 @@ onSpot('key', ({ key }) => {
   if (key === 'mute') { if (powerOpen) openPower(false); else toggleMute(); }
 });
 onSpot('power-menu', () => openPower(!powerOpen));
+// Microphone mode's progress in the launcher (PcMic): connecting, on, off or failed, with why.
+onSpot('mic', ({ state: phase, reason }) => {
+  log(`Microphone mode · ${phase}${reason ? ` (${reason})` : ''}`);
+  if (phase === 'connecting' || phase === 'on') {
+    if (!micState) micState = { phase, muted: false };
+    else if (micState.phase !== 'ending') micState.phase = phase;
+    if (phase === 'on' && micState.muted) native('micMute', true);
+    updateFace(); return;
+  }
+  clearTimeout(micEnding);
+  micState = null; updateFace();
+  const why = phase === 'failed' ? MIC_TROUBLE[reason] || 'Microphone mode stopped.' : reason === 'relay-lost' ? 'The PC stopped taking the microphone.' : '';
+  if (why) { note(why, phase === 'failed'); micScreen?.flash(why); } else micScreen?.hide();
+});
 onSpot('resume', () => { wake(); updateFace(true); });
+// The launcher heard the wake phrase. It has already let the microphone go and stopped listening.
+onSpot('wake', () => {
+  wakeAsked = null;
+  if (!muted && !capture && !handsFree && online) { lastInteraction = performance.now(); wake(); heardWakePhrase(); }
+  syncWake();
+});
+onSpot('wake-state', ({ state: listening, problem }) => {
+  if (listening === 'error') log(`Wake phrase · ${problem || 'stopped'}`); // it tries again after the next turn
+});
+// Also on a timer, in case a change of state or settings went by without updating the face.
+if (spot && !remote) setInterval(syncWake, 2000);
 // Eyes-only by default on the Spot: camera requests are declined until camera privacy is turned off in quick settings.
 if (spot) privateCamera = true;
 $('ambient').oninput = () => {
@@ -921,4 +1099,4 @@ events.onerror = () => {
   if (spot) setTimeout(() => { if (!online) location.reload(); }, 9000);
   $('connection').dataset.online = 'false'; $('connection').lastElementChild.textContent = 'Reconnecting';
 };
-void companion.load().then(() => replayBoot(spot)).catch((error) => { note(error.message, true); handOff(); });
+void companion.load().then(() => { playerView?.style(state.settings?.player); return replayBoot(spot); }).catch((error) => { note(error.message, true); handOff(); });

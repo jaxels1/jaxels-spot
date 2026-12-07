@@ -48,6 +48,10 @@ export const toolList = [
   tool('web_search', 'Look up current public information on the web through the selected search provider. Slow: use only when asked to look something up or for news and other things that change, never for general knowledge.', { query: str }, ['query']),
   tool('world_time', 'Get the exact current time in another place. timezone is an IANA name such as America/New_York, Europe/London or Asia/Tokyo. Fast. Always use it for the time somewhere else; never work it out yourself.', { timezone: str }, ['timezone']),
   tool('weather', 'Get current weather and a short forecast for a place.', { location: str }, ['location']),
+  // Measured Dec 6 2026 with the home model (granite4:tiny-h): it called this for all 11 requests tried, but an example
+  // in this text was copied word for word ("calm piano"), so there is none; vague picks are handled in lib/music.mjs.
+  tool('play_music', 'Play music now, from YouTube Music: the best match for query, then songs like it. query is what to search: a song title with its artist, an artist, an album, or a genre. Asked to recommend, choose or play your favorite: pick one real song you like and pass its title and artist. Asked for a mood or an activity: pass a genre that fits, with the mood. It returns what is playing; then say a few words at most. Never say music is playing unless this returned it.', { query: str }, ['query']),
+  tool('microphone_mode', 'Turn microphone mode on or off: your microphone becomes a microphone of the PC you are plugged into by USB, until it is turned off or the screen is tapped. Use only when asked. on is true to turn it on, false to turn it off.', { on: bool }, ['on']),
   tool('home_assistant', 'Call a Home Assistant service that has been enabled in settings.', { service: str, entity_id: str }, ['service', 'entity_id']),
   tool('run_webhook', 'Run an explicitly configured HTTP or MQTT webhook by name.', { id: str, message: str }, ['id']),
   tool('capture_vision', 'Ask the user to capture one camera frame. Use only when the user asks you to look.', { question: str }, ['question']),
@@ -145,13 +149,14 @@ export function performancePrompt() {
 }
 
 // Slow tools get a spoken "uhm, let me check" first. If the model calls one without a word, the server says one for it.
-export const SLOW_TOOLS = new Set(['weather', 'web_search', 'home_assistant', 'run_webhook', 'capture_vision']);
+export const SLOW_TOOLS = new Set(['weather', 'web_search', 'home_assistant', 'run_webhook', 'capture_vision', 'play_music']);
 const stalls = {
   weather: ['[[ponder]] Hmm, [[eager]] let me check.', '[[eager]] One sec, checking.', '[[ponder]] Let me see.'],
   web_search: ['[[ponder]] Let me look that up.', '[[eager]] One sec.', '[[ponder]] Hmm, [[eager]] let me check.'],
   home_assistant: ['[[eager]] On it.', '[[eager]] Doing that now.'],
   run_webhook: ['[[eager]] Sending that.', '[[eager]] One sec.'],
   capture_vision: ['[[eager]] Let me take a look.', '[[ponder]] Let me see.'],
+  play_music: ['[[eager]] Coming right up.', '[[eager]] Ooh, one sec.', '[[ponder]] Let me find something.'],
 };
 let lastStall = '';
 export function stallLine(names) {
@@ -294,7 +299,9 @@ async function webhook(config, input, signal) {
   return { ok: true };
 }
 
-export function createExecutor(store, emit, requestVision, signal) {
+/** playMusic(query, signal) plays music on the page (server.mjs) and says what is playing: { playing } or { error }.
+ * micMode(on, signal) asks the page that is talking to turn microphone mode on or off: { on } or { error }. */
+export function createExecutor(store, emit, requestVision, signal, playMusic = null, micMode = null) {
   return async (name, input, actionSignal = signal) => {
     try {
       if (actionSignal?.aborted) return { error: 'Turn cancelled.' };
@@ -348,6 +355,16 @@ export function createExecutor(store, emit, requestVision, signal) {
         return { timers: group('timer'), alarms: group('alarm'), reminders: group('reminder') };
       }
       if (name === 'world_time') return worldTime(input.timezone);
+      if (name === 'play_music') {
+        if (!playMusic) return { error: 'Music cannot play here.' };
+        const query = string(input.query, 200).trim();
+        if (!query) return { error: 'Say what to play.' };
+        return await playMusic(query, actionSignal);
+      }
+      if (name === 'microphone_mode') {
+        if (!micMode) return { error: 'Microphone mode cannot be changed here.' };
+        return await micMode(input.on !== false, actionSignal);
+      }
       if (name === 'cancel_alarm') { const removed = store.removeAlarm(input.id); if (removed) emit('alarms_changed', {}); return { removed }; }
       if (['set_timer', 'set_alarm', 'set_reminder'].includes(name)) {
         // An alarm's date wins over seconds: the home model sometimes sends both, the seconds worked out wrong.
@@ -436,6 +453,11 @@ export async function demoAnswer(text, execute, say = () => {}) {
     const named = text.match(/(?:save (?:it )?as|name it|call it)\s+["']?([\w -]{1,48})/i)?.[1]?.replace(/[ .]+$/, '');
     const { saved_as, error } = await execute('compose_animation', { spec: moonEye, save_as: named });
     return error || (saved_as ? `Here are Moon and Star eyes. I saved them as ${saved_as}.` : 'Here are Moon and Star eyes.');
+  }
+  if (/\bmicrophone mode\b|\bmic mode\b/.test(prompt)) {
+    const on = !/\b(?:off|stop|end|exit|leave)\b/.test(prompt), result = await execute('microphone_mode', { on });
+    if (result.error) return `[[sad 0.5]] I can't do that here. ${result.error}`;
+    return on ? '[[eager]] Microphone mode on. Tap the screen to end it.' : 'Microphone mode is off.';
   }
   if (/list.*(eyes|expressions)/.test(prompt)) return `Available eyes are ${(await execute('list_expressions', {})).names.join(', ')}.`;
   const morph = ['rain', 'sun', 'lamp', 'wifi'].find((name) => prompt.split(/[^a-z]+/).includes(name));

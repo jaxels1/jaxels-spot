@@ -4,6 +4,7 @@
 #   Hearing:  Speaches      port 8000   (Whisper model: Systran/faster-whisper-base.en)
 #   Voice:    Speaches      port 8000   (Piper voice: speaches-ai/piper-en_US-ryan-medium; Kokoro, slower and optional, on 8880)
 #   Search:   SearXNG       port 8888   (web search; needs searxng/settings.yml next to this file, see HOME-SERVER.md)
+#   Music:    jaxels music  port 8890   (YouTube Music search and audio, built from music/ next to this file)
 # See HOME-SERVER.md next to this file.
 services:
   ollama:
@@ -19,6 +20,12 @@ services:
 
   whisper:
     image: ghcr.io/speaches-ai/speaches:latest-cpu
+    environment:
+      STT_MODEL_TTL: "-1"   # keep the Whisper model loaded: no new load after a quiet spell
+      # Only the models already downloaded: a load never waits on the internet (with the internet blocked, Whisper
+      # once stopped answering). To download a model: JAXELS_SPEECH_OFFLINE=0 docker compose
+      # up -d whisper, download it, then docker compose up -d whisper.
+      HF_HUB_OFFLINE: "${JAXELS_SPEECH_OFFLINE:-1}"
     ports: ["8000:8000"]
     volumes: [whisper:/home/ubuntu/.cache/huggingface/hub]
     restart: unless-stopped
@@ -37,6 +44,14 @@ services:
     volumes: ["./searxng:/etc/searxng:rw"]
     restart: unless-stopped
 
+  # Music: YouTube Music search and audio for "play ..." (music/ next to this file).
+  music:
+    build: ./music
+    ports: ["8890:8890"]
+    volumes: [music:/data]
+    restart: unless-stopped
+
 volumes:
   ollama:
   whisper:
+  music:

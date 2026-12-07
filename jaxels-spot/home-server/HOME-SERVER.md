@@ -13,7 +13,14 @@ The home server can also search the web (SearXNG): on Auto and Local jaxels then
 instead of through Gemini's Google Search (about 10 s, and metered). SearXNG still asks search engines on the internet
 for results, but from the home server, with no account or key. Without it, Gemini searches as before.
 
-The home server runs four free programs, all on the CPU (no GPU needed):
+It can also play music, the way an Echo does: say "play" and a song, an artist, an album or a kind of music. The home
+server's music service finds it on YouTube Music and plays a radio of songs like it after it; "pause", "resume",
+"skip", "go back", "stop" and "what's playing" work at once, without the model. The music gets quieter while jaxels
+listens or talks. It uses YouTube Music without an account (ytmusicapi to search, yt-dlp for the audio), which is
+against YouTube's terms of service; a change at YouTube can break it until the next update (the service updates both
+each time it starts: restart it with `docker restart jaxels-music`).
+
+The home server runs these free programs, all on the CPU (no GPU needed):
 
 | Part | Program | Port |
 |---|---|---|
@@ -22,6 +29,7 @@ The home server runs four free programs, all on the CPU (no GPU needed):
 | Voice | Speaches (Piper) with `speaches-ai/piper-en_US-ryan-medium` | 8000 |
 | Another voice (optional, slower, off unless you start it) | Kokoro, voice `am_michael` | 8880 |
 | Web search (optional) | SearXNG | 8888 |
+| Music (optional) | jaxels music (`music/`: ytmusicapi and yt-dlp) | 8890 |
 
 It needs to be on the same network as the Spot, always on, with Docker, and about 12 GB of disk.
 Setup needs the internet once, to download the programs and models (a few GB).
@@ -59,7 +67,7 @@ not, the host swaps to its disk and stops answering (see "If the server runs out
      "  secret_key: \"$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')\"" '  limiter: false' '  image_proxy: false' \
      'search:' '  formats: [html, json]' '  safe_search: 1' 'outgoing:' '  request_timeout: 2.0' '  max_request_timeout: 3.0' \
      > searxng/settings.yml
-   docker compose up -d
+   JAXELS_SPEECH_OFFLINE=0 docker compose up -d
    ```
 
 2. Download the three models (once):
@@ -68,7 +76,14 @@ not, the host swaps to its disk and stops answering (see "If the server runs out
    docker compose exec ollama ollama pull granite4:tiny-h
    curl -X POST http://localhost:8000/v1/models/Systran/faster-whisper-base.en
    curl -X POST http://localhost:8000/v1/models/speaches-ai/piper-en_US-ryan-medium
+   docker compose up -d whisper
    ```
+
+   The last line restarts Speaches so that it uses only the models it has downloaded (`HF_HUB_OFFLINE` in
+   `compose.yaml`); it also keeps the Whisper model loaded. Otherwise loading a model can wait on the internet: with
+   the internet blocked, Whisper once stopped answering. To download another Speaches model
+   later, run `JAXELS_SPEECH_OFFLINE=0 docker compose up -d whisper`, download it, then
+   `docker compose up -d whisper`.
 
    Kokoro is not started, to save memory (it took 1.7 GB, measured); jaxels speaks with Piper. To use a Kokoro voice, start it
    with `docker compose --profile kokoro up -d`. It downloads nothing more: its voices are inside it.
@@ -126,6 +141,14 @@ call on the CPU and starts first when Proxmox starts. At the end it says whether
 in the machine's memory. If they do not, lower another one's memory (its Resources page). `setup-proxmox.sh` sets the
 same limits on a new container.
 
+## If jaxels stops hearing you
+
+If the Spot listens but never answers, while the home server's voice, chat, search and music work, Whisper (in
+Speaches) may be stuck. `fix-speech.sh` (in this folder) restarts it, from the image it already has (nothing is
+downloaded), and sets it up as above: only downloaded models, Whisper kept loaded. Paste it into the Proxmox host's
+Shell, like `fix-memory.sh`. It ends by timing two transcriptions and saying whether Whisper answers; if it does not,
+it shows Speaches' last log lines. It can be run again whenever Whisper stops answering.
+
 ## Updating
 
 ```sh
@@ -141,3 +164,10 @@ page, select the host, open **Shell** (logged in as root), and paste the whole o
 pasted: the commands sit inside `bash <<'JAXELS' ... JAXELS`, so an error cannot close the Shell). It takes a minute or
 two (it downloads SearXNG, about 200 MB) and ends with "Search is ready on port 8888". Then press **Check home
 server** in jaxels' settings: it should add "Search: ready", and jaxels searches there from then on.
+
+### Adding music to a container made before music existed
+
+`add-music.sh` adds only the music service to the "spot" container, the same way: paste the whole of it into the
+Proxmox host's **Shell**. The block of letters in it is `music/app.py` and `music/Dockerfile`, packed so the paste stays
+short (`tools/pack_music.py` writes it). It builds the service (a few minutes the first time) and ends with "Music is
+ready on port 8890". **Check home server** then adds "Music: ready".

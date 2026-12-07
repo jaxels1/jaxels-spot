@@ -12,9 +12,11 @@ import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
 import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
 import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
-import { checkHome, cloudTrouble, homeOn, homeParts, rest, withHome } from './lib/home-server.mjs';
+import { checkHome, cloudTrouble, homeOn, homeParts, rest, useInternetStatus, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
-import { confirmation, quickCommand } from './lib/quick.mjs';
+import { confirmation, musicCommand, quickCommand, withoutWake } from './lib/quick.mjs';
+import { findMusic, lyricsFor, moreMusic, musicPick, prepareMusic, relayMusic, useRelay } from './lib/music.mjs';
+import { createInternet } from './lib/internet.mjs';
 
 const port = Number(process.env.JAXELS_PORT || 8080);
 const directory = process.env.JAXELS_DATA_DIR || resolve(homedir(), '.jaxels-pc');
@@ -54,6 +56,14 @@ const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 const basePath = resolve(publicDir);
 const store = openStore(directory);
 const sessions = new Map();
+// The song the Spot's page is playing ({ track: { id, title, artist }, playing }), as it last said; null when none.
+let nowPlaying = null;
+// Music commands go to every page: only the Spot's own page plays (a paired phone only shows what happened).
+const toPages = (type, data) => { for (const s of sessions.values()) send(s, type, data); };
+// Where the internet comes from: the home network or the relay (settings, Connections, Internet).
+const internet = createInternet({ config: () => store.config, onChange: (status) => toPages('internet', status), log: (text) => toPages('log', { text }) });
+useRelay(() => internet.forHomeServer());
+useInternetStatus(() => internet.online());
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.png': 'image/png', '.svg': 'image/svg+xml', '.gif': 'image/gif', '.ico': 'image/x-icon' };
 const headers = {
@@ -110,6 +120,21 @@ function cameraRequest(session, question, signal) {
   });
 }
 
+// Microphone mode (the Spot as the computer's USB microphone) is the page's to start: the page that is talking says
+// whether it can ({ on }) or why not ({ error }), so the model never says it is on when it is not.
+function micRequest(session, on, signal) {
+  session.mic?.abort();
+  return new Promise((resolve) => {
+    const id = crypto.randomUUID();
+    const finish = (result) => { clearTimeout(timeout); signal?.removeEventListener('abort', abort); session.mic = null; resolve(result); };
+    const abort = () => finish({ error: 'Turn cancelled.' });
+    const timeout = setTimeout(() => finish({ error: 'The screen did not answer.' }), 5000);
+    signal?.addEventListener('abort', abort, { once: true });
+    session.mic = { id, abort, answer: finish };
+    send(session, 'mic_mode', { id, on });
+  });
+}
+
 const CUE_INTENSITY = .7;
 const CUE_PATTERN = /\[\[[^\]]{0,48}\]\]/g;
 
@@ -154,7 +179,20 @@ async function turn(session, input) {
     if (type === 'search_result') { hasSearchAnswer = true; pipeline.append(firstSentences(data.answer, 2)); }
   };
   const metric = (label) => emit('metric', { label, ms: Math.round(performance.now() - started) });
-  const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal);
+  // The model's play_music: the same as "play ..." (answerQuick below), with the model choosing what to play.
+  const playMusic = async (query, sig = signal) => {
+    try {
+      const pick = musicPick(query), tracks = await findMusic(config, pick, sig);
+      if (!tracks.length) return { error: `Nothing was found for ${pick}.` };
+      if (sig?.aborted) return { error: 'Turn cancelled.' };
+      toPages('music', { action: 'play', tracks });
+      return { playing: { title: tracks[0].title, artist: tracks[0].artist }, then: 'songs like it' };
+    } catch (error) {
+      emit('log', { text: `Music · ${message(error)}` });
+      return { error: `Music cannot play right now: ${message(error)}` };
+    }
+  };
+  const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal, playMusic, (on, sig) => micRequest(session, on, sig));
   let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true;
   const voiced = input.speak !== false && saved.tts.service !== 'off';
   // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
@@ -226,16 +264,37 @@ async function turn(session, input) {
   let quick = null;
   const answerQuick = async () => {
     held = null; emit('state', { state: 'thinking' });
+    if (quick.music === 'play') {
+      try {
+        const tracks = await findMusic(config, quick.query, signal);
+        if (signal.aborted) return;
+        if (!tracks.length) quick.reply = `I couldn't find ${quick.query}.`;
+        else {
+          toPages('music', { action: 'play', tracks });
+          quick.reply = `[[nod]] Playing ${tracks[0].title}${tracks[0].artist ? ` by ${tracks[0].artist}` : ''}.`;
+        }
+      } catch (error) {
+        if (signal.aborted) return;
+        emit('log', { text: `Music · ${message(error)}` });
+        quick.reply = `Sorry, I can't play music right now. ${message(error)}`;
+      }
+    } else if (quick.music === 'ask') {
+      // "play the song" with the name cut off: ask, and the page listens again for the answer.
+      session.songAsked = Date.now();
+      emit('listen-again', {});
+    } else if (quick.music && quick.music !== 'none') toPages('music', { action: quick.music });
     if (quick.tool) {
       const done = await tool(quick.tool, quick.input);
       if (done?.error) quick.reply = `Sorry, I couldn't set that timer. ${done.error}`;
     }
     for (const id of quick.cancel || []) await tool('cancel_alarm', { id });
-    delta(quick.reply);
+    if (quick.reply) delta(quick.reply);
     metric('Quick command');
     // The model hears of a change as a note, not as a reply of its own: a "Timer set" reply with no tool call taught
     // the home model to say "Alarm set" without setting one. Without any note it went on to list a cancelled timer.
-    if (quick.tool || quick.cancel) {
+    if (quick.music === 'play') {
+      session.history.push({ role: 'user', text: `(Done for you, without a reply from you: I said "${text}" and the music was handled: ${quick.reply.replace(CUE_PATTERN, '').trim()} Not a question: no reply needed.)` });
+    } else if (quick.tool || quick.cancel) {
       const note = `(Done for you, without a reply from you: I said "${text}" and the ${quick.tool ? 'timer was set' : 'cancelling was done'}: ${quick.reply.replace(CUE_PATTERN, '').trim()} Not a question: no reply needed.)`;
       session.history.push({ role: 'user', text: note });
       if (session.history.length > 40) session.history = session.history.slice(session.history.findIndex((item, index) => index >= session.history.length - 35 && item.role === 'user'));
@@ -268,7 +327,11 @@ async function turn(session, input) {
       // A retry on the home server does not repeat what you said.
       if (text !== echoed) { echoed = text; emit('transcript', { text, side: 'user' }); }
       // A quick request stops the model (Gemini may already be answering the recording); what it wrote stays held.
-      quick = quickCommand(text, store.alarms());
+      // Just after "Which song?", a short answer is the song.
+      const askedSong = Date.now() - (session.songAsked || 0) < 30_000;
+      session.songAsked = 0;
+      const command = withoutWake(text, config.wakePhrase);
+      quick = quickCommand(command, store.alarms()) || musicCommand(command, nowPlaying, askedSong);
       if (quick) { thinking.abort(); return true; }
       emit('state', { state: 'thinking' });
       if (held) { const waiting = held; held = null; for (const value of waiting) cues.push(value); }
@@ -299,7 +362,7 @@ async function turn(session, input) {
         + (local && !wantsLong(text) ? ' Answer it in one or two short sentences.' : '');
       const timeNote = local ? { role: 'user', text: `(${clock} Not a question: no reply needed.${searchHint})` } : null;
       const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
-      const system = `${config.personality}\nUse tools for real actions. ${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
+      const system = `${config.personality}\nUse tools for real actions. To play music, call play_music; never say music is playing unless play_music returned it.${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
         const result = await complete(provider, history, system, toolsFor(config, local), delta, thinking.signal)
           .catch((error) => { if (quick) return null; error.part ??= 'chat'; throw error; });
@@ -359,7 +422,7 @@ async function turn(session, input) {
       emit('log', { text: `${message(trouble)} · using the home server` });
       config = withHome(config, moved); voice = voice.atHome?.tts ? withHome(config, { tts: true }) : config; text = string(input.text, 4000);
     }
-  } catch (error) { emit('error', { message: message(error) }); }
+  } catch (error) { emit('error', { message: message(error), ...(error.notice || {}) }); }
   finally { if (session.turn === aborter) session.turn = null; }
 }
 
@@ -436,7 +499,7 @@ async function api(request, response, url) {
     response.on('close', () => { clean(session); if (sessions.get(id) === session) sessions.delete(id); });
     return;
   }
-  if (action === 'GET /api/state') return json(response, 200, { settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound() });
+  if (action === 'GET /api/state') return json(response, 200, { settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), internet: internet.status() });
   if (action === 'GET /api/alarm-sound') {
     const sound = store.sound();
     if (!sound) return json(response, 404, { error: 'No custom alarm sound.' });
@@ -447,8 +510,13 @@ async function api(request, response, url) {
   if (action === 'GET /api/models') return json(response, 200, { models: await listModels(getProvider(store.config, url.searchParams.get('provider') || store.config.provider)) });
   if (action === 'POST /api/settings') {
     const previousCreative = store.config.allow_ai_custom_animations;
-    const settings = store.save(await body(request));
-    for (const current of sessions.values()) {
+    const before = JSON.stringify(store.config.internet);
+    const input = await body(request);
+    const settings = store.save(input);
+    if (JSON.stringify(store.config.internet) !== before) void internet.changed();
+    toPages('settings', { player: settings.player });
+    // The music player's look changes nothing a conversation depends on: saving only that leaves the turns alone.
+    if (Object.keys(input || {}).some((key) => key !== 'player')) for (const current of sessions.values()) {
       clean(current); current.realtime = null; current.wake = null;
       if (previousCreative !== settings.allow_ai_custom_animations) current.history = [];
     }
@@ -462,6 +530,10 @@ async function api(request, response, url) {
     else session.realtime?.push(data);
     return json(response, 200, {});
   }
+  // A song's audio or cover, from the home server's music service (lib/music.mjs).
+  const relay = /^\/api\/music\/(audio|art)\/([\w-]{11})$/.exec(url.pathname);
+  if (request.method === 'GET' && relay) return relayMusic(store.config, relay[1], relay[2], request, response, headers);
+  if (action === 'GET /api/music/lyrics') return json(response, 200, await lyricsFor(store.config, url.searchParams.get('id')));
   if (request.method !== 'POST') return json(response, 404, { error: 'Unknown API endpoint.' });
   const input = await body(request);
   if (action === 'POST /api/expression') return json(response, 200, input.remove ? { removed: store.removeExpression(input.name) } : store.saveExpression(input.name, input.spec));
@@ -471,6 +543,13 @@ async function api(request, response, url) {
     else store.saveSound(string(input.mime, 32), Buffer.from(string(input.data, 2_670_000), 'base64'));
     return json(response, 200, { saved: store.hasSound() });
   }
+  if (action === 'POST /api/music/state') {
+    const track = input.track && typeof input.track === 'object' ? { id: string(input.track.id, 16), title: string(input.track.title, 120), artist: string(input.track.artist, 80) } : null;
+    nowPlaying = track ? { track, playing: input.playing === true } : null;
+    return json(response, 200, {});
+  }
+  if (action === 'POST /api/music/more') return json(response, 200, { tracks: await moreMusic(store.config, string(input.id, 16)) });
+  if (action === 'POST /api/music/prepare') { await prepareMusic(store.config, string(input.id, 16)); return json(response, 200, {}); }
   if (action === 'POST /api/alarm') {
     const due = input.seconds ? Date.now() + Number(input.seconds) * 1000 : Number(input.due);
     return json(response, 200, input.remove ? { removed: store.removeAlarm(input.id) } : store.schedule(input.kind, input.label, due));
@@ -509,6 +588,11 @@ async function api(request, response, url) {
     if (input.decline) session.camera.abort();
     else if (input.mime !== 'image/jpeg' || !/^[a-z0-9+/=]{20,820000}$/i.test(input.data || '')) throw new Error('Invalid camera frame.');
     else session.camera.resolve({ mime: input.mime, data: input.data });
+    return json(response, 200, {});
+  }
+  if (action === 'POST /api/mic-mode') {
+    if (!session.mic || session.mic.id !== input.id) throw new Error('No matching microphone request is open.');
+    session.mic.answer(input.error ? { error: string(input.error, 200) } : { on: input.on === true, ...(input.on ? { note: 'It starts once you finish speaking. On the PC, pick CABLE Output as the microphone. Tapping the screen ends it.' } : {}) });
     return json(response, 200, {});
   }
   if (action === 'POST /api/tool') {
@@ -559,6 +643,7 @@ const timers = setInterval(() => {
 }, 500);
 const keepAlive = setInterval(() => { for (const s of sessions.values()) send(s, 'heartbeat'); }, 17000);
 server.listen(port, bindHost, () => {
+  void internet.start();
   console.log(`jaxels running at http://localhost:${port}\nData directory: ${directory}\nPress Ctrl+C to stop.`);
   if (!lan) return;
   const addresses = Object.values(networkInterfaces()).flat().filter((item) => item?.family === 'IPv4' && !item.internal).map((item) => item.address);

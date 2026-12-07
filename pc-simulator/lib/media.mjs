@@ -120,9 +120,29 @@ export async function transcribe(config, data, signal) {
   form.append('file', new Blob([recording], { type: 'audio/wav' }), 'speech.wav');
   form.append('model', model || (service === 'groq' ? 'whisper-large-v3' : 'whisper-1'));
   if (config.language) form.append('language', config.language);
-  const auth = service === 'whisper_lan' ? key : requireKey(key || (service === 'openai' ? config.providers.openai.key : ''));
-  return (await (await http(endpoint(base, 'audio/transcriptions'), { method: 'POST', headers: bearer(auth), body: form, signal })).json()).text || '';
+  // A hint of what people say to jaxels, for the home server's Whisper in English. Measured Dec 6 2026 on 15 recordings
+  // (5 requests, clean and noisy): one noisy "Play Riptide" came out "Play Red Tide" instead of "Flip it tight", none
+  // came out worse, and silence and noise still came out empty (10 of 10).
+  if (service === 'whisper_lan' && /^en\b|^$/i.test(config.language || '')) form.append('prompt', WHISPER_HINT);
+  const auth =service === 'whisper_lan' ? key : requireKey(key || (service === 'openai' ? config.providers.openai.key : ''));
+  if (service !== 'whisper_lan') return (await (await http(endpoint(base, 'audio/transcriptions'), { method: 'POST', headers: bearer(auth), body: form, signal })).json()).text || '';
+  // On this network a short recording is written down in about a second: one that takes LAN_STT_MS means the server or
+  // the Wi-Fi is gone, and jaxels says so instead of looking like it is still listening.
+  const limit = AbortSignal.timeout(LAN_STT_MS);
+  try {
+    return (await (await http(endpoint(base, 'audio/transcriptions'), { method: 'POST', headers: bearer(auth), body: form,
+      signal: signal ? AbortSignal.any([signal, limit]) : limit })).json()).text || '';
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    // Said on the Spot's screen too (a notice), not only in Activity: otherwise it just stops listening.
+    const notice = (problem) => Object.assign(problem, { notice: { title: 'Cannot hear right now', hint: 'Whisper is not answering' } });
+    if (limit.aborted) throw notice(new Error(`The speech server on your network did not answer in ${LAN_STT_MS / 1000} s. Is the Spot on Wi-Fi, and is the server on?`));
+    if (/fetch failed|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ETIMEDOUT/i.test(`${error.message} ${error.cause?.code}`)) throw notice(error);
+    throw error;
+  }
 }
+const LAN_STT_MS = Number(process.env.JAXELS_LAN_STT_MS) || 20_000;
+const WHISPER_HINT = 'Play the song Bohemian Rhapsody by Queen. Play some jazz. Skip. What time is it?';
 
 // With no Gemini TTS model entered, jaxels asks Gemini which speech models this key can use and picks one
 // (a Flash model first, then the newest name), once per key.

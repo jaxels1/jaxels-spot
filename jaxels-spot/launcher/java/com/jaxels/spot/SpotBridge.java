@@ -19,10 +19,14 @@ import org.json.JSONObject;
 final class SpotBridge {
     private final HomeActivity home;
     private final TextToSpeech tts;
+    private final WakeWord wake;
+    private final PcMic pcMic;
     private volatile boolean ttsReady;
 
     SpotBridge(HomeActivity home) {
         this.home = home;
+        wake = new WakeWord(home);
+        pcMic = new PcMic(home);
         tts = new TextToSpeech(home, (status) -> ttsReady = status == TextToSpeech.SUCCESS);
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { speech(id, "start", -1, null); }
@@ -58,6 +62,17 @@ final class SpotBridge {
     }
 
     @JavascriptInterface public void stopSpeaking() { tts.stop(); }
+
+    /** Listen for the wake word on the Spot (WakeWord) while the phrase is set; "" stops listening and lets the microphone go. */
+    @JavascriptInterface public void wakeListen(String phrase) { wake.listen(phrase != null && !phrase.trim().isEmpty()); }
+
+    /** True while music plays: the wake word must then score higher (WakeWord.strict). */
+    @JavascriptInterface public void wakeStrict(boolean on) { wake.strict(on); }
+
+    /** Microphone mode (PcMic): the Spot's microphone as a microphone of the computer it is plugged into, through the
+     * jaxels relay there. Its progress comes back as "mic" events: connecting, on, off, failed (with a reason). */
+    @JavascriptInterface public void micMode(boolean on, boolean silent, int seconds) { if (on) pcMic.start(silent, seconds); else pcMic.stop(); }
+    @JavascriptInterface public void micMute(boolean on) { pcMic.mute(on); }
 
     /** "wifi" opens Android's Wi-Fi screen; anything else opens Android settings. Home always returns to jaxels. */
     @JavascriptInterface public void openSettings(String kind) { home.openSettings(kind); }
@@ -102,5 +117,5 @@ final class SpotBridge {
 
     @JavascriptInterface public void checkForUpdates() { Updater.checkNow(home); }
 
-    void close() { tts.stop(); tts.shutdown(); }
+    void close() { wake.close(); pcMic.stop(); tts.stop(); tts.shutdown(); }
 }

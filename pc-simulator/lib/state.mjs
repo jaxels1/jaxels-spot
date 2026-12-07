@@ -7,7 +7,7 @@ import { normalizeAnimation } from '../public/animation-dsl.mjs';
 export const defaults = {
   provider: 'demo', mode: 'modular', personality: 'Be concise, curious, and friendly. You are the jaxels desk companion.',
   allow_ai_custom_animations: false,
-  wakePhrase: 'hello computer', language: 'en', vad: .016, popGate: true,
+  wakePhrase: 'hey computer', language: 'en', vad: .016, popGate: true,
   providers: {
     openai: { key: '', model: 'gpt-4.1-mini', realtimeModel: 'gpt-realtime', voice: 'marin', api: 'responses' },
     gemini: { key: '', model: 'gemini-2.5-flash', realtimeModel: '', voice: 'Kore' },
@@ -21,6 +21,11 @@ export const defaults = {
   home: { url: '', key: '', transport: 'rest', allowed: [] },
   // The home server jaxels switches to when the cloud is unreachable or out of quota (see lib/home-server.mjs).
   homeServer: { use: 'auto', url: '', chatModel: 'granite4:tiny-h', speechModel: 'Systran/faster-whisper-base.en', voice: 'speaches-ai/piper-en_US-ryan-medium' },
+  // Where the internet comes from (lib/internet.mjs): auto, home (the home network) or relay (a computer on USB).
+  internet: { use: 'auto', relay: 'http://127.0.0.1:3128' },
+  // The music player screen (public/player-view.mjs): default, the square cover; vinyl, a spinning record (vinyl-view.mjs)
+  // whose backlight follows the music when reactive is on.
+  player: { style: 'default', reactive: true },
   webhooks: [],
 };
 
@@ -90,6 +95,9 @@ export function openStore(directory) {
       for (const field of ['chatModel', 'speechModel', 'voice']) next.homeServer[field] ||= defaults.homeServer[field];
       // auto: the cloud while it works, the home server when it does not; local: always the home server; cloud: never.
       if (!['auto', 'local', 'cloud'].includes(next.homeServer.use)) next.homeServer.use = 'auto';
+      if (!['auto', 'home', 'relay'].includes(next.internet.use)) next.internet.use = 'auto';
+      if (!['default', 'vinyl'].includes(next.player.style)) next.player.style = 'default';
+      if (!/^http:\/\/[\w.-]+:\d{1,5}$/.test(next.internet.relay)) next.internet.relay = defaults.internet.relay;
       next.home.allowed = next.home.allowed.map((entry) => string(entry, 96)).filter((entry) => /^[a-z_]+\.[a-z_]+$/.test(entry));
       run('INSERT INTO settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(next));
       config = next;
