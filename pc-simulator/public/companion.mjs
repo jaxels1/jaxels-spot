@@ -146,7 +146,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   $('stt-service').onchange = $('tts-service').onchange = showSpeechFields;
   form('voice-form', async () => {
     await save({ personality: value('personality'), wakePhrase: value('wake-phrase'), language: value('language'), vad: Number(value('vad')),
-      popGate: $('pop-gate').checked,
+      popGate: $('pop-gate').checked, wakeNeedsHey: $('wake-needs-hey').checked, followUp: Math.min(15, Math.max(0, Math.round(Number(value('follow-up')) || 0))),
       stt: { service: value('stt-service'), model: value('stt-model'), key: value('stt-key'), url: value('stt-url') },
       tts: { service: value('tts-service'), model: value('tts-model'), key: value('tts-key'), url: value('tts-url'), voice: value('tts-voice') },
       offline: { model: value('vosk-model'), python: value('vosk-python') },
@@ -357,7 +357,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
       'home-server-use': c.homeServer.use, 'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel,
       'home-server-speech': c.homeServer.speechModel, 'internet-use': c.internet.use };
     for (const [id, setting] of Object.entries(values)) $(id).value = setting;
-    $('pop-gate').checked = c.popGate;
+    $('pop-gate').checked = c.popGate; $('wake-needs-hey').checked = c.wakeNeedsHey; $('follow-up').value = c.followUp;
     $('player-style').value = c.player.style; $('player-reactive').checked = c.player.reactive; showPlayerSetting();
     showAnimationSetting(); creativeToggle.disabled = false;
     $('alarm-sound-options').hidden = !state.hasAlarmSound;

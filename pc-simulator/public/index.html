@@ -198,9 +198,11 @@
           <label>Language<input id="language" maxlength="22" placeholder="en"></label>
           <label class="span-2">Personality<textarea id="personality" rows="3" maxlength="4000"></textarea></label>
           <label>Wake phrase (the Spot hears “hey computer” or “computer”; empty turns it off)<input id="wake-phrase" maxlength="90" placeholder="hey computer"></label>
+          <label class="check"><input id="wake-needs-hey" type="checkbox"> Require “hey” (the newer model: only “hey computer” wakes it)</label>
           <label>Voice activity threshold<input id="vad" type="number" min="0.005" max="0.16" step="0.001"></label>
           <label class="span-2">Vosk model folder<input id="vosk-model" placeholder="Absolute path to an extracted Vosk model"></label>
           <label>Vosk Python executable<input id="vosk-python" placeholder="python"></label>
+          <label>Follow-up listening (seconds the Spot keeps listening after a reply, without the wake word; 0 turns it off)<input id="follow-up" type="number" min="0" max="15" step="1"></label>
           <label class="check"><input id="pop-gate" type="checkbox"> Filter unmute pops</label>
           <label class="span-2">Custom alarm sound<input id="alarm-sound" type="file" accept="audio/*"></label>
           <div class="actions span-2" id="alarm-sound-options" hidden><button id="remove-alarm-sound" type="button" class="text-button">Use the default alarm tone</button></div>

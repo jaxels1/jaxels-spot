@@ -7,7 +7,7 @@ import { normalizeAnimation } from '../public/animation-dsl.mjs';
 export const defaults = {
   provider: 'demo', mode: 'modular', personality: 'Be concise, curious, and friendly. You are the jaxels desk companion.',
   allow_ai_custom_animations: false,
-  wakePhrase: 'hey computer', language: 'en', vad: .016, popGate: true,
+  wakePhrase: 'hey computer', wakeNeedsHey: false, followUp: 5, language: 'en', vad: .016, popGate: true,
   providers: {
     openai: { key: '', model: 'gpt-4.1-mini', realtimeModel: 'gpt-realtime', voice: 'marin', api: 'responses' },
     gemini: { key: '', model: 'gemini-2.5-flash', realtimeModel: '', voice: 'Kore' },

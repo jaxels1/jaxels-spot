@@ -4,6 +4,7 @@ import { gestureNames, MAX_SEQUENCE_STEPS, morphNames, normalizeGesture, sequenc
 import { bearer, complete, endpoint, getProvider, groundedSearch, http } from './providers.mjs';
 import { homeSearch, homeSearchOn } from './home-server.mjs';
 import { spokenDuration, spokenWhen } from './quick.mjs';
+import { calculate } from './calc.mjs';
 import { string } from './state.mjs';
 
 const str = { type: 'string' }, num = { type: 'number' }, bool = { type: 'boolean' };
@@ -47,6 +48,7 @@ export const toolList = [
   tool('forget_memory', 'Remove a named memory when requested.', { name: str }, ['name']),
   tool('web_search', 'Look up current public information on the web through the selected search provider. Slow: use only when asked to look something up or for news and other things that change, never for general knowledge.', { query: str }, ['query']),
   tool('world_time', 'Get the exact current time in another place. timezone is an IANA name such as America/New_York, Europe/London or Asia/Tokyo. Fast. Always use it for the time somewhere else; never work it out yourself.', { timezone: str }, ['timezone']),
+  tool('calculate', 'Work out arithmetic exactly: sums, tips, splitting a bill, percentages, unit sums. expression uses numbers, + - * / ^, parentheses, % (15% of 80), sqrt(), sin/cos/tan in degrees, log (base 10), ln, round, pi. Fast. Always use it for any arithmetic beyond one-digit sums; never work it out yourself.', { expression: str }, ['expression']),
   tool('weather', 'Get current weather and a short forecast for a place.', { location: str }, ['location']),
   // Measured Dec 6 2026 with the home model (granite4:tiny-h): it called this for all 11 requests tried, but an example
   // in this text was copied word for word ("calm piano"), so there is none; vague picks are handled in lib/music.mjs.
@@ -355,6 +357,7 @@ export function createExecutor(store, emit, requestVision, signal, playMusic = n
         return { timers: group('timer'), alarms: group('alarm'), reminders: group('reminder') };
       }
       if (name === 'world_time') return worldTime(input.timezone);
+      if (name === 'calculate') return calculate(input.expression);
       if (name === 'play_music') {
         if (!playMusic) return { error: 'Music cannot play here.' };
         const query = string(input.query, 200).trim();

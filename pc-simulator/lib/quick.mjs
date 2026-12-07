@@ -3,6 +3,7 @@
 // timer was nearly over. A request read here for certain (a timer, cancelling one, the time, the date) is done in
 // milliseconds with a short reply. Anything less clear still goes to the model.
 import { string } from './state.mjs';
+import { spoken, spokenExpression, spokenSum } from './calc.mjs';
 
 const UNITS = { zero: 0, a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
 const TEENS = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
@@ -131,6 +132,9 @@ export function quickCommand(text, alarms = [], now = new Date()) {
     const name = kind[0].toUpperCase() + kind.slice(1);
     return { cancel: ids, reply: ids.length > 1 ? `${ids.length === 2 ? 'Both' : `All ${ids.length}`} ${kind}s cancelled.` : `${name} cancelled.` };
   }
+  // A plain sum ("what's 15 times 23"): worked out exactly here (lib/calc.mjs), the model never asked.
+  const sum = spokenSum(said);
+  if (sum) return { reply: sum.reply };
   return null;
 }
 
@@ -139,6 +143,15 @@ export function quickCommand(text, alarms = [], now = new Date()) {
 const ACTIONS = new Set(['set_timer', 'set_alarm', 'set_reminder', 'cancel_alarm']);
 const FACE = new Set(['set_expression', 'perform_sequence', 'eye_gesture', 'os_morph']);
 export function confirmation(calls, results, now = new Date()) {
+  // One sum worked out (calculate): its answer is said at once, without a second request to the model, with the sum
+  // itself, so a question the small model read wrong is plain to hear ("84.5 times 0.2 divided by 3 is 5.63").
+  const sums = calls.filter((call) => call.name === 'calculate');
+  if (sums.length === 1 && calls.every((call) => call.name === 'calculate' || FACE.has(call.name))) {
+    const result = results[calls.indexOf(sums[0])]?.result;
+    if (result?.result === undefined) return null;
+    const said = spokenExpression(result.expression);
+    return `${said ? `${said[0].toUpperCase()}${said.slice(1)} is` : "That's"} ${spoken(result.result)}.`;
+  }
   if (!calls.some((call) => ACTIONS.has(call.name)) || !calls.every((call) => ACTIONS.has(call.name) || FACE.has(call.name))) return null;
   const lines = [];
   for (const [index, call] of calls.entries()) {

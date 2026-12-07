@@ -14,7 +14,8 @@ import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
 import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
 import { checkHome, cloudTrouble, homeOn, homeParts, rest, useInternetStatus, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
-import { confirmation, musicCommand, quickCommand, withoutWake } from './lib/quick.mjs';
+import { confirmation, musicCommand, quickCommand, spokenDuration, spokenWhen, withoutWake } from './lib/quick.mjs';
+import { quickNote, textOnly, trimmed } from './lib/conversation.mjs';
 import { findMusic, lyricsFor, moreMusic, musicPick, prepareMusic, relayMusic, useRelay } from './lib/music.mjs';
 import { createInternet } from './lib/internet.mjs';
 
@@ -56,6 +57,9 @@ const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 const basePath = resolve(publicDir);
 const store = openStore(directory);
 const sessions = new Map();
+// The conversations of pages that went away, by page: a page that reconnects or reloads (its id is kept for the tab)
+// carries on where it was, and the home model does not have to read it all again.
+const resting = new Map();
 // The song the Spot's page is playing ({ track: { id, title, artist }, playing }), as it last said; null when none.
 let nowPlaying = null;
 // Music commands go to every page: only the Spot's own page plays (a paired phone only shows what happened).
@@ -100,6 +104,28 @@ function send(session, type, data = {}) {
   if (session.response.writableLength > 1_800_000) return session.response.destroy();
   if (type === 'error') data = { ...data, message: message(new Error(data.message)) };
   session.response.write(`data: ${JSON.stringify({ type, ...data })}\n\n`);
+}
+
+// Music actions after which jaxels does not listen for a follow-up (it would duck the music it just started).
+const MUSIC_ON = new Set(['play', 'resume', 'next', 'previous']);
+// Small home models answer a follow-up on its own ("how many people live there?" about the world, not the city just named).
+const FOLLOW_ON = 'Questions follow on from the conversation: "how many people live there" right after a city means that city.';
+// What Whisper writes for a moment with no words in it (room noise, a breath) in the follow-up window.
+const NOTHING_SAID = /^\W*(?:you|thank you|thanks|thanks for watching|bye|okay|ok|um+|uh+|hmm+|mm+)\W*$/i;
+const clampFollowUp = (seconds) => Math.min(15, Math.max(0, Number(seconds) || 0));
+
+// What is going on, for the model: the music and the timers, alarms and reminders that are set.
+function situation(now = new Date()) {
+  const parts = [];
+  if (nowPlaying?.track) {
+    const { title, artist } = nowPlaying.track;
+    parts.push(`Music ${nowPlaying.playing ? 'playing' : 'paused'}: ${title}${artist ? ` by ${artist}` : ''}.`);
+  }
+  const waiting = store.alarms().filter((item) => !item.fired && item.due > +now).sort((a, b) => a.due - b.due).slice(0, 4);
+  if (waiting.length) parts.push(`Set: ${waiting.map((item) => item.kind === 'timer'
+    ? `${item.label || 'a'} timer, ${spokenDuration(Math.max(1, Math.round((item.due - now) / 1000)))} left`
+    : `${item.label || `a ${item.kind}`} at ${spokenWhen(item.due, now)}`).join('; ')}.`);
+  return parts.join(' ');
 }
 
 function clean(session) {
@@ -185,15 +211,15 @@ async function turn(session, input) {
       const pick = musicPick(query), tracks = await findMusic(config, pick, sig);
       if (!tracks.length) return { error: `Nothing was found for ${pick}.` };
       if (sig?.aborted) return { error: 'Turn cancelled.' };
-      toPages('music', { action: 'play', tracks });
+      toPages('music', { action: 'play', tracks }); busy = true;
       return { playing: { title: tracks[0].title, artist: tracks[0].artist }, then: 'songs like it' };
     } catch (error) {
       emit('log', { text: `Music · ${message(error)}` });
       return { error: `Music cannot play right now: ${message(error)}` };
     }
   };
-  const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal, playMusic, (on, sig) => micRequest(session, on, sig));
-  let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true;
+  const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal, playMusic, (on, sig) => { busy = true; return micRequest(session, on, sig); });
+  let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true, busy = false, quiet = false;
   const voiced = input.speak !== false && saved.tts.service !== 'off';
   // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
   const asked = input.voice === 'gemini' && saved.tts.service === 'browser' && saved.providers.gemini.key
@@ -257,6 +283,9 @@ async function turn(session, input) {
   });
   // While the spoken words are still being written down, the answer's text waits behind this gate (see direct below).
   let held = null;
+  // Background talk in the follow-up window is kept out on the Spot, by loudness (public/endpoint.mjs, nearGate). Asking
+  // the home model whether words were meant for it was tried (Dec 6 2026): granite4:tiny-h ignored a real follow-up
+  // ("How many people live there?") as well as the chatter, so that was taken out.
   const delta = (value) => { if (!value || signal.aborted) return; if (held) held.push(value); else cues.push(value); };
   // The model's own requests stop when the turn stops, or early when the recording turns out to hold no words.
   let thinking, unheard;
@@ -270,7 +299,7 @@ async function turn(session, input) {
         if (signal.aborted) return;
         if (!tracks.length) quick.reply = `I couldn't find ${quick.query}.`;
         else {
-          toPages('music', { action: 'play', tracks });
+          toPages('music', { action: 'play', tracks }); busy = true;
           quick.reply = `[[nod]] Playing ${tracks[0].title}${tracks[0].artist ? ` by ${tracks[0].artist}` : ''}.`;
         }
       } catch (error) {
@@ -282,7 +311,7 @@ async function turn(session, input) {
       // "play the song" with the name cut off: ask, and the page listens again for the answer.
       session.songAsked = Date.now();
       emit('listen-again', {});
-    } else if (quick.music && quick.music !== 'none') toPages('music', { action: quick.music });
+    } else if (quick.music && quick.music !== 'none') { toPages('music', { action: quick.music }); if (MUSIC_ON.has(quick.music)) busy = true; }
     if (quick.tool) {
       const done = await tool(quick.tool, quick.input);
       if (done?.error) quick.reply = `Sorry, I couldn't set that timer. ${done.error}`;
@@ -290,15 +319,10 @@ async function turn(session, input) {
     for (const id of quick.cancel || []) await tool('cancel_alarm', { id });
     if (quick.reply) delta(quick.reply);
     metric('Quick command');
-    // The model hears of a change as a note, not as a reply of its own: a "Timer set" reply with no tool call taught
-    // the home model to say "Alarm set" without setting one. Without any note it went on to list a cancelled timer.
-    if (quick.music === 'play') {
-      session.history.push({ role: 'user', text: `(Done for you, without a reply from you: I said "${text}" and the music was handled: ${quick.reply.replace(CUE_PATTERN, '').trim()} Not a question: no reply needed.)` });
-    } else if (quick.tool || quick.cancel) {
-      const note = `(Done for you, without a reply from you: I said "${text}" and the ${quick.tool ? 'timer was set' : 'cancelling was done'}: ${quick.reply.replace(CUE_PATTERN, '').trim()} Not a question: no reply needed.)`;
-      session.history.push({ role: 'user', text: note });
-      if (session.history.length > 40) session.history = session.history.slice(session.history.findIndex((item, index) => index >= session.history.length - 35 && item.role === 'user'));
-    }
+    // Every quick request goes into the conversation as a note (lib/conversation.mjs), so the model knows what was
+    // asked and answered. Without any note it went on to list a cancelled timer.
+    const note = quickNote(text, quick, quick.reply);
+    if (note) session.history = trimmed([...session.history, note]);
   };
 
   // One try at the turn with the current config. If the cloud fails before anything was shown or said, it runs again
@@ -322,7 +346,11 @@ async function turn(session, input) {
     // Shows what was heard and opens the gate. Without words the turn stops: nothing was asked.
     const hear = async () => {
       text = await words;
-      if (!text) throw new Error('No words were recognized. Try speaking closer to the microphone.');
+      if (!text || (input.followUp && NOTHING_SAID.test(text))) {
+        // The follow-up window (the page listens a few seconds after a reply) ends quietly when nothing was said.
+        if (input.followUp) { quiet = true; return false; }
+        throw new Error('No words were recognized. Try speaking closer to the microphone.');
+      }
       if (signal.aborted) return false;
       // A retry on the home server does not repeat what you said.
       if (text !== echoed) { echoed = text; emit('transcript', { text, side: 'user' }); }
@@ -338,12 +366,14 @@ async function turn(session, input) {
       return true;
     };
     const hearing = direct ? hear().catch((error) => { unheard = error; thinking.abort(); return false; }) : null;
-    if (!direct && !(await hear())) return;
+    if (!direct && !(await hear())) { if (quiet) emit('done', { quiet: true }); return; }
     if (quick) await answerQuick();
     else if (provider.name === 'demo') delta(await demoAnswer(text, tool, delta));
     else {
       const signature = `${provider.name}:${provider.model}:${provider.api || ''}`;
-      if (session.historyKey !== signature) { session.history = []; session.historyKey = signature; }
+      // Another model (Auto moving between Gemini and the home server) keeps what was said, without the tool calls.
+      if (session.historyKey && session.historyKey !== signature) session.history = textOnly(session.history);
+      session.historyKey = signature;
       // A model on a home server's CPU re-reads its prompt from the first thing that changed (about a minute for jaxels'
       // instructions and tools). The time changes every turn, so for Ollama it rides with the question, after the
       // instructions and tool list, which then stay the same and are not read again: answers in seconds. It comes as a
@@ -360,16 +390,23 @@ async function turn(session, input) {
       const searchHint = (!local ? '' : !mayNeedSearch(text) ? ' The next question needs no web search: answer it from your own knowledge.'
         : mustSearch(text) ? ' The next question needs current information: use web_search for it, then answer from the results.' : '')
         + (local && !wantsLong(text) ? ' Answer it in one or two short sentences.' : '');
-      const timeNote = local ? { role: 'user', text: `(${clock} Not a question: no reply needed.${searchHint})` } : null;
+      // What is going on right now (music, timers) rides with the clock, after the conversation, so it never makes
+      // the home model read the conversation again.
+      const now = situation();
+      const timeNote = local ? { role: 'user', note: true, text: `(${clock}${now ? ` ${now}` : ''} Not a question: no reply needed.${searchHint})` } : null;
       const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
-      const system = `${config.personality}\nUse tools for real actions. To play music, call play_music; never say music is playing unless play_music returned it.${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : clock}`;
+      const system = `${config.personality}\nUse tools for real actions. To play music, call play_music; never say music is playing unless play_music returned it. For arithmetic, call calculate. ${FOLLOW_ON}${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time and what is going on: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : `${clock}${now ? ` ${now}` : ''}`}`;
       for (let step = 0; step < 5 && !signal.aborted; step++) {
         const result = await complete(provider, history, system, toolsFor(config, local), delta, thinking.signal)
           .catch((error) => { if (quick) return null; error.part ??= 'chat'; throw error; });
+        // How long the home model took to read its prompt: under a second when it remembered the conversation
+        // (measured Dec 6 2026: 2,755–3,064 tokens in 0.8–1.0 s), about 20 s when it had to read it all again.
+        if (result?.usage) emit('log', { text: `Model · prompt of ${result.usage.read} tokens read in ${(result.usage.readMs / 1000).toFixed(1)} s` });
         // Nothing is said or done until the words are known.
         if (hearing && !(await hearing)) break;
         if (quick) break;
-        history.push(result);
+        const { usage, ...said } = result;
+        history.push(said);
         if (result.calls.length === 0) {
           if (!result.text && firstToken) throw new Error('The selected model returned no usable text.');
           break;
@@ -394,18 +431,17 @@ async function turn(session, input) {
         if (done) { delta(done); history.push({ role: 'assistant', text: done, calls: [] }); break; }
         if (step === 4) delta('I reached the tool limit for this turn.');
       }
-      if (hearing && !(await hearing)) { if (unheard) throw unheard; return; }
+      if (hearing && !(await hearing)) { if (unheard) throw unheard; if (quiet) emit('done', { quiet: true }); return; }
       if (quick) await answerQuick();
       // History keeps the words, not the recording.
       else if (direct) history[history.indexOf(question)] = { role: 'user', text };
-      if (!quick && !signal.aborted) {
-        const start = Math.max(0, history.length - 35);
-        const nextUser = history.findIndex((item, index) => index >= start && item.role === 'user');
-        session.history = history.slice(nextUser < 0 ? 0 : nextUser);
-      }
+      if (!quick && !signal.aborted) session.history = trimmed(history);
     }
     speakNow(); await playQueue;
-    metric('Turn complete'); emit('done', {});
+    metric('Turn complete');
+    // After a reply the Spot listens a few seconds more for a follow-up, without the wake word; not after music or
+    // microphone mode starts, nor when nothing was said.
+    emit('done', { followUp: visible && !busy && clampFollowUp(saved.followUp) > 0 });
   };
 
   try {
@@ -494,9 +530,17 @@ async function api(request, response, url) {
     const previous = sessions.get(id);
     if (previous) previous.response.end();
     response.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-    const session = { response, history: [] };
+    const before = previous || resting.get(id);
+    const session = { response, history: before?.history || [], historyKey: before?.historyKey };
+    resting.delete(id);
     sessions.set(id, session); send(session, 'connected');
-    response.on('close', () => { clean(session); if (sessions.get(id) === session) sessions.delete(id); });
+    response.on('close', () => {
+      clean(session);
+      if (sessions.get(id) !== session) return;
+      sessions.delete(id);
+      resting.set(id, { history: session.history, historyKey: session.historyKey });
+      if (resting.size > 12) resting.delete(resting.keys().next().value);
+    });
     return;
   }
   if (action === 'GET /api/state') return json(response, 200, { settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), internet: internet.status() });
@@ -514,7 +558,7 @@ async function api(request, response, url) {
     const input = await body(request);
     const settings = store.save(input);
     if (JSON.stringify(store.config.internet) !== before) void internet.changed();
-    toPages('settings', { player: settings.player });
+    toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey });
     // The music player's look changes nothing a conversation depends on: saving only that leaves the turns alone.
     if (Object.keys(input || {}).some((key) => key !== 'player')) for (const current of sessions.values()) {
       clean(current); current.realtime = null; current.wake = null;

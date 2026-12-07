@@ -1,7 +1,7 @@
 import { native, onSpot, remote, spot, uuid } from './spot.mjs';
 import { qrMatrix } from './qr.mjs';
 import { AudioIO, base64, rms } from './audio.mjs';
-import { heard } from './endpoint.mjs';
+import { heard, nearGate, voiceLevel } from './endpoint.mjs';
 import { builtins, clamp } from './eye-dsl.mjs';
 import { DEFAULT_REACTION_MS, ExpressionLifecycle } from './expression-lifecycle.mjs';
 import { installCompanion } from './companion.mjs';
@@ -15,16 +15,20 @@ import { normalizeGesture, tuneExpression } from './agent-eyes.mjs';
 const $ = (id) => document.getElementById(id);
 const canvas = $('face'); canvas.tabIndex = 0;
 const shell = $('shell');
-const client = uuid();
+// The page's conversation id, kept for this tab: after a reload or a lost connection jaxels carries on the same
+// conversation (server.mjs, resting).
+const client = (() => { try { return sessionStorage.getItem('jaxels-client') || (sessionStorage.setItem('jaxels-client', uuid()), sessionStorage.getItem('jaxels-client')) || uuid(); } catch { return uuid(); } })();
 const state = { settings: null, expressions: builtins, alarms: [], memory: [] };
 const startup = matchMedia('(prefers-reduced-motion: reduce)');
 let online = false, muted = false, night = false, privateCamera = false, played = false, serviceState = 'idle';
 let currentTurn = '', reply = null, nativeUser = null, shown = null, alarmTimer, listenAgain = false;
+// How loud the voice was that last asked jaxels something (endpoint.mjs, nearGate): the follow-up window's bar.
+let lastVoice = 0;
 let capture = null, recognition = null, offline = false, handsFree = false, readyNative = false, nativeOpening = null;
 let camera = null, wakeCooldown = 0, lastInteraction = performance.now();
 // The wake phrase on the Spot: what the launcher was last asked to listen for ('' = not listening), and until when the
 // chime it plays when it hears it must not count as you speaking.
-let wakeAsked = null, wakeStrict = false, chimeUntil = 0, music = null, playerView = null, menuPulled = false;
+let wakeAsked = null, wakeStrict = false, wakeHey = null, chimeUntil = 0, music = null, playerView = null, menuPulled = false;
 // Microphone mode (below, at askedMicMode): { phase: waiting | connecting | on | ending, muted }, or null.
 let micState = null, micCovered = false, micWaiting = 0, micEnding = 0;
 const micScreen = remote ? null : createMicScreen($('mic-screen'));
@@ -145,7 +149,7 @@ function updateFace(force = false) {
   syncMicScreen();
 }
 
-// On the Spot, the launcher listens for the wake phrase (WakeWord: Vosk, on the Spot itself, nothing sent anywhere)
+// On the Spot, the launcher listens for the wake phrase (WakeWord: openWakeWord, on the Spot itself, nothing sent anywhere)
 // whenever jaxels can be woken: not while it records, speaks or rings an alarm, and never while muted, so only one of
 // them holds the microphone and jaxels never wakes itself. An empty phrase in the settings turns it off.
 function syncWake() {
@@ -155,6 +159,9 @@ function syncWake() {
   // While music plays, its singing can sound like the wake word: the launcher then needs to be surer (WakeWord.strict).
   const strict = Boolean(music?.track && music.element && !music.element.paused);
   if (strict !== wakeStrict) { wakeStrict = strict; native('wakeStrict', strict); }
+  // "Require hey" in the settings: only "hey computer" wakes it; off, plain "computer" does too (WakeWord.needsHey).
+  const hey = state.settings?.wakeNeedsHey === true;
+  if (hey !== wakeHey) { wakeHey = hey; native('wakeHey', hey); }
   if (want === wakeAsked) return;
   wakeAsked = want;
   native('wakeListen', want);
@@ -363,7 +370,9 @@ function onMic(bytes) {
   if (!capture || capture.browser) return;
   if (capture.native && readyNative) sendChunk('realtime', bytes);
   else if (capture.chunks.length < 430) capture.chunks.push(bytes);
-  if (heard(capture, power, now, state.settings.vad, now >= chimeUntil)) void finishCapture();
+  const counts = now >= chimeUntil;
+  if (counts && !capture.followUp) voiceLevel(capture, power, state.settings.vad);
+  if (heard(capture, power, now, capture.followUp ? nearGate(state.settings.vad, lastVoice) : state.settings.vad, counts)) void finishCapture();
 }
 
 function bubble(side, initial = '') {
@@ -442,7 +451,8 @@ async function openNative(continuous = false) {
   try { await nativeOpening; } finally { nativeOpening = null; }
 }
 
-async function startCapture(automatic = false) {
+// followUp: seconds to wait for speech after a reply (the follow-up window); nothing said, it ends quietly.
+async function startCapture(automatic = false, followUp = 0) {
   if (!online || !state.settings || capture || micState) return;
   if (muted) { note('Unmute the microphone first.', true); return; }
   if (handsFree) { void interrupt(true, true); return; }
@@ -457,7 +467,8 @@ async function startCapture(automatic = false) {
   }
   // On the Spot, listening ends after 1.3 s of quiet: long enough for a breath or a pause between words ("play…
   // best day of my life"). See endpoint.mjs.
-  const recording = { native, auto: automatic, pause: spot ? 1300 : 720, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' && Boolean(BrowserRecognition) };
+  const recording = { native, auto: automatic, pause: spot ? 1300 : 720, chunks: [], at: performance.now(), spoke: false, browser: !native && settings.stt.service === 'browser' && Boolean(BrowserRecognition),
+    followUp: followUp > 0, noSpeech: followUp > 0 ? followUp * 1000 : 0 };
   capture = recording;
   useStandardFace(); buttonSpeech(true); setMode('listening'); note('');
   try {
@@ -496,6 +507,8 @@ async function finishCapture() {
   capture = null;
   if (!offline && !handsFree) audio.stopMic();
   buttonSpeech(false);
+  // Someone asked something: their loudness sets the follow-up window's bar. A follow-up keeps the bar it passed.
+  if (!recording.followUp && recording.voiceCount >= 4) lastVoice = recording.voiceSum / recording.voiceCount;
   setMode('thinking');
   try {
     if (recording.native) {
@@ -505,10 +518,12 @@ async function finishCapture() {
       if (!recording.spoke) { setMode('idle'); note('No speech detected. You can lower the activity threshold in Voice.'); }
       return;
     }
+    // The follow-up window passed with nothing said: back to waiting for the wake word, no error.
+    if (recording.followUp && !recording.spoke) { setMode('idle'); return; }
     if (!recording.chunks.length) throw new Error('No microphone audio was captured.');
     const waveform = new Uint8Array(recording.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
     let offset = 0; for (const chunk of recording.chunks) { waveform.set(new Uint8Array(chunk), offset); offset += chunk.byteLength; }
-    await submit({ audio: base64(waveform) });
+    await submit({ audio: base64(waveform), ...(recording.followUp ? { followUp: true } : {}) });
   } catch (error) { note(error.message, true); setMode('idle'); }
 }
 
@@ -639,13 +654,18 @@ function receive(event) {
       if (reply) staged(() => sendShell('attend', { kind: asked ? 'question' : 'yield', ms: asked ? 4800 : 1800 }));
       currentTurn = ''; reply = null; nativeUser = null; setMode('idle');
       // jaxels asked something it needs at once ("Which song?"): once it has said it, it listens for the answer.
-      if (listenAgain) {
+      // Otherwise, after a reply, the Spot keeps listening a few seconds for a follow-up (settings, followUp), without
+      // the wake word: it starts once the last word has been heard, so it never hears itself. Not while music plays:
+      // listening turns it down, and after every answer that would get in the way of the song.
+      const musicOn = Boolean(music?.track && music.element && !music.element.paused);
+      const followUp = !listenAgain && data.followUp && spot && !remote && !musicOn ? Math.min(15, Number(state.settings?.followUp) || 0) : 0;
+      if (listenAgain || followUp > 0) {
         listenAgain = false;
-        const until = performance.now() + 15000;
+        const until = performance.now() + 60000; // a long answer is still being said after the turn is done
         const again = () => {
-          if (capture || muted || currentTurn) return;
+          if (capture || muted || currentTurn || micState || alarmTimer) return;
           if (played || audio.pending || performer.busy) { if (performance.now() < until) setTimeout(again, 200); return; }
-          void startCapture(true);
+          void startCapture(true, followUp);
         };
         setTimeout(again, 300);
       }
@@ -658,7 +678,10 @@ function receive(event) {
       break;
     case 'log': log(data.text); break;
     case 'internet': state.internet = data; companion.showInternet(data); break;
-    case 'settings': if (data.player && state.settings) { state.settings.player = data.player; playerView?.style(data.player); } break;
+    case 'settings':
+      if (data.player && state.settings) { state.settings.player = data.player; playerView?.style(data.player); }
+      if (typeof data.wakeNeedsHey === 'boolean' && state.settings) { state.settings.wakeNeedsHey = data.wakeNeedsHey; syncWake(); }
+      break;
     case 'voice_error':
       note(data.message, true);
       if (spot && !remote) sendShell('notice', { text: data.title, subtitle: data.hint, ms: 6000 });

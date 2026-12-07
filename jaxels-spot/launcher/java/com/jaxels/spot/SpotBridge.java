@@ -69,6 +69,9 @@ final class SpotBridge {
     /** True while music plays: the wake word must then score higher (WakeWord.strict). */
     @JavascriptInterface public void wakeStrict(boolean on) { wake.strict(on); }
 
+    /** True: only "hey computer" wakes jaxels; false: plain "computer" does too (WakeWord.needsHey). */
+    @JavascriptInterface public void wakeHey(boolean on) { wake.needsHey(on); }
+
     /** Microphone mode (PcMic): the Spot's microphone as a microphone of the computer it is plugged into, through the
      * jaxels relay there. Its progress comes back as "mic" events: connecting, on, off, failed (with a reason). */
     @JavascriptInterface public void micMode(boolean on, boolean silent, int seconds) { if (on) pcMic.start(silent, seconds); else pcMic.stop(); }

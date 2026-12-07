@@ -33,7 +33,7 @@ import ai.onnxruntime.OrtException;
 import ai.onnxruntime.OrtSession;
 
 /**
- * The wake word ("computer" or "hey computer"), heard on the Spot itself with openWakeWord: small models made only to
+ * The wake word ("hey computer", or also plain "computer" when the setting allows it), heard on the Spot itself with openWakeWord: small models made only to
  * spot one word, run offline. No sound leaves the Spot and nothing it hears is kept.
  * The page asks for it while jaxels may be woken (listen(true)) and stops it (listen(false)) while it records, speaks or
  * is muted, so only one of them holds the microphone. When the word is heard, the microphone is let go at once and the
@@ -41,19 +41,28 @@ import ai.onnxruntime.OrtSession;
  */
 final class WakeWord {
     static final int RATE = 16000;
-    /** The word's model, in assets/wake/ with openWakeWord's two shared models. */
-    static final String MODEL = "computer_v2.onnx";
+    /** The word's models, in assets/wake/ with openWakeWord's two shared models: HEY_MODEL hears only "hey computer"
+     * (trained for jaxels, Dec 6 2026), ANY_MODEL also plain "computer". The page picks one (needsHey). */
+    static final String HEY_MODEL = "hey_computer.onnx", ANY_MODEL = "computer_v2.onnx";
     /** How sure the model must be (0 to 1): openWakeWord's usual 0.5, and higher while music plays, whose singing can
      * sound like the word. Not measured on the Spot: chosen Dec 6 2026 after too many wakes from music and talk. */
     static final float THRESHOLD = .5f, MUSIC_THRESHOLD = .7f;
     /** How many 80 ms steps in a row must reach it: one moment that only looks like the word is not enough. */
     static final int IN_A_ROW = 2;
+    /** The same for HEY_MODEL, which is more sure of what it hears but holds its score briefly: measured Dec 6 2026 on
+     * the Spot, a clip it hears reaches .9 for 2 steps only, and "computer" alone or "the computer is on my desk" never
+     * pass .025, so one step is enough. The user found .5 too deaf; live tries of theirs that missed with music playing
+     * scored .068, .159, .201 and .265 (logged near misses, Dec 6 2026), so the bar is .12, and .15 while music plays. */
+    static final float HEY_THRESHOLD = .12f, HEY_MUSIC_THRESHOLD = .15f;
+    static final int HEY_IN_A_ROW = 1;
 
     private final HomeActivity home;
     private final Object lock = new Object();
     private boolean wanted, closed;
     private Thread worker;
     private Detector detector;
+    private boolean detectorHey;
+    private volatile boolean hey;
 
     WakeWord(HomeActivity home) { this.home = home; }
 
@@ -75,6 +84,10 @@ final class WakeWord {
 
     /** True while music plays: a higher score is needed (MUSIC_THRESHOLD). */
     void strict(boolean on) { strict = on; }
+
+    /** True: only "hey computer" wakes it (HEY_MODEL); false: plain "computer" does too (ANY_MODEL). While it listens,
+     * the change ends the current listening and the next one loads the other model. */
+    void needsHey(boolean on) { hey = on; }
 
     void close() {
         synchronized (lock) { closed = true; wanted = false; lock.notifyAll(); }
@@ -105,9 +118,14 @@ final class WakeWord {
         if (home.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw new IOException("no microphone permission");
         }
-        if (detector == null) {
+        boolean needsHey = hey;
+        if (detector == null || detectorHey != needsHey) {
             state("loading", null);
-            detector = new Detector(asset(home, "wake/melspectrogram.onnx"), asset(home, "wake/embedding_model.onnx"), asset(home, "wake/" + MODEL));
+            if (detector != null) { detector.close(); detector = null; }
+            detector = new Detector(asset(home, "wake/melspectrogram.onnx"), asset(home, "wake/embedding_model.onnx"),
+                asset(home, "wake/" + (needsHey ? HEY_MODEL : ANY_MODEL)));
+            detectorHey = needsHey;
+            Log.i(HomeActivity.TAG, "wake word: " + (needsHey ? "\"hey computer\" only" : "\"computer\" or \"hey computer\""));
         }
         detector.reset();
         int size = Math.max(AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), Detector.CHUNK * 4);
@@ -119,8 +137,9 @@ final class WakeWord {
             mic.startRecording();
             state("listening", null);
             short[] chunk = new short[Detector.CHUNK];
-            int sure = 0;
-            while (wanted()) {
+            int sure = 0, inARow = needsHey ? HEY_IN_A_ROW : IN_A_ROW;
+            float near = 0; // the highest score of a near miss, for tuning (logged as a number only)
+            while (wanted() && hey == needsHey) {
                 int read = 0;
                 while (read < chunk.length && wanted()) {
                     int n = mic.read(chunk, read, chunk.length - read);
@@ -128,8 +147,15 @@ final class WakeWord {
                     read += n;
                 }
                 if (read < chunk.length) continue;
-                sure = detector.feed(chunk) >= (strict ? MUSIC_THRESHOLD : THRESHOLD) ? sure + 1 : 0;
-                if (sure >= IN_A_ROW) { woke = true; break; }
+                float bar = needsHey ? (strict ? HEY_MUSIC_THRESHOLD : HEY_THRESHOLD) : (strict ? MUSIC_THRESHOLD : THRESHOLD);
+                float score = detector.feed(chunk);
+                sure = score >= bar ? sure + 1 : 0;
+                if (sure >= inARow) { woke = true; break; }
+                if (score >= .05f) near = Math.max(near, score);
+                else if (near > 0) {
+                    Log.i(HomeActivity.TAG, String.format(Locale.ROOT, "wake word: near miss, score %.3f (needs %.2f)", near, bar));
+                    near = 0;
+                }
             }
         } finally {
             try { mic.stop(); } catch (IllegalStateException ignored) { }
@@ -288,18 +314,22 @@ final class WakeWord {
     /**
      * For tests over USB, with no microphone: feeds 16 kHz mono 16-bit PCM files to the same detector and says the
      * highest score, when the word was heard, how long detection took against the sound's length, and the memory used.
-     * adb shell CLASSPATH=<apk> app_process -Djava.library.path=<lib dir> / com.jaxels.spot.WakeWord <model dir> <pcm>...
+     * -Dwake.gain=<x> makes the sound louder or quieter first; "steps" counts the 80 ms steps at or above .5, .2 and .05.
+     * adb shell CLASSPATH=<apk> app_process -Djava.library.path=<lib dir> [-Dwake.model=<word model>] / com.jaxels.spot.WakeWord <model dir> <pcm>...
      */
     public static void main(String[] args) throws Exception {
         File dir = new File(args[0]);
         long start = System.nanoTime();
         Detector detector = new Detector(Files.readAllBytes(new File(dir, "melspectrogram.onnx").toPath()),
-            Files.readAllBytes(new File(dir, "embedding_model.onnx").toPath()), Files.readAllBytes(new File(dir, MODEL).toPath()));
+            Files.readAllBytes(new File(dir, "embedding_model.onnx").toPath()), Files.readAllBytes(new File(dir, System.getProperty("wake.model", HEY_MODEL)).toPath()));
         System.out.printf(Locale.ROOT, "models loaded in %.1f s, memory %s%n", (System.nanoTime() - start) / 1e9, rss());
         for (int i = 1; i < args.length; i++) {
             byte[] bytes = Files.readAllBytes(new File(args[i]).toPath());
             short[] pcm = new short[bytes.length / 2];
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(pcm);
+            float gain = Float.parseFloat(System.getProperty("wake.gain", "1"));
+            for (int k = 0; k < pcm.length; k++) pcm[k] = (short) Math.max(-32768, Math.min(32767, Math.round(pcm[k] * gain)));
+            int[] steps = new int[3];
             detector.reset();
             long began = System.nanoTime();
             float best = 0;
@@ -309,10 +339,14 @@ final class WakeWord {
                 System.arraycopy(pcm, offset, chunk, 0, Detector.CHUNK);
                 float score = detector.feed(chunk);
                 best = Math.max(best, score);
-                if (score >= THRESHOLD && at.equals("never")) at = String.format(Locale.ROOT, "at %.2f s", (offset + Detector.CHUNK) / (double) RATE);
+                if (score >= .5f) steps[0]++;
+                if (score >= .2f) steps[1]++;
+                if (score >= .05f) steps[2]++;
+                if (score >= (System.getProperty("wake.model", HEY_MODEL).equals(HEY_MODEL) ? HEY_THRESHOLD : THRESHOLD) && at.equals("never")) at = String.format(Locale.ROOT, "at %.2f s", (offset + Detector.CHUNK) / (double) RATE);
             }
             double sound = pcm.length / (double) RATE, took = (System.nanoTime() - began) / 1e9;
-            System.out.printf(Locale.ROOT, "%-22s best %.3f, heard %s (%.1f s of sound took %.2f s)%n", new File(args[i]).getName(), best, at, sound, took);
+            System.out.printf(Locale.ROOT, "%-22s best %.3f, heard %s, steps %d/%d/%d (%.1f s of sound took %.2f s)%n", new File(args[i]).getName(), best, at,
+                steps[0], steps[1], steps[2], sound, took);
         }
         System.out.printf(Locale.ROOT, "time in the models: spectrogram %.2f s, features %.2f s, word %.2f s%n",
             detector.timing[0] / 1e9, detector.timing[1] / 1e9, detector.timing[2] / 1e9);

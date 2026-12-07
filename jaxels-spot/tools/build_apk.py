@@ -10,7 +10,7 @@ Inputs:
   --frames           loading-light PNGs for assets/boot/loop (default build/bootanimation/part1 from
                      tools/render_bootanimation.cjs; without them the launcher draws the lights itself)
   --wake             the wake word (default ../../work/oww-downloads): onnxruntime-android-*.aar from Maven Central,
-                     openWakeWord's melspectrogram.onnx and embedding_model.onnx (its release v0.5.1) and the word's model
+                     openWakeWord's melspectrogram.onnx and embedding_model.onnx (its release v0.5.1) and the word models (hey_computer.onnx, computer_v2.onnx)
   --keystore         release key (default ../../work/spot-signing/jaxels-spot.p12, created on first build).
                      Keep it and its password file backed up and out of the repo: the Spot only accepts updates
                      signed with the key it was flashed with.
@@ -37,7 +37,7 @@ WORK = ROOT.parent.parent / 'work'
 PACKAGE = 'com.jaxels.spot'
 REPO = 'jaxels1/jaxels-spot'
 ABI = 'armeabi-v7a'
-WAKE_MODEL = 'computer_v2.onnx'  # the same name as WakeWord.MODEL
+WAKE_MODELS = ('hey_computer.onnx', 'computer_v2.onnx')  # WakeWord.HEY_MODEL and ANY_MODEL
 EPOCH = (1980, 1, 1, 0, 0, 0)  # fixed timestamps: the same inputs give the same APK
 
 # The brain is whitelisted file by file so nothing personal (keys, chats, memory) can slip into a public release.
@@ -75,13 +75,14 @@ def wake_parts(folder, build):
                 libs[Path(name).name] = z.read(name)
     if set(libs) != {'libonnxruntime.so', 'libonnxruntime4j_jni.so'}:
         fail(f'expected libonnxruntime.so and libonnxruntime4j_jni.so for {ABI}, found {sorted(libs)}')
-    models = {name: one(name).read_bytes() for name in ('melspectrogram.onnx', 'embedding_model.onnx', WAKE_MODEL)}
+    models = {name: one(name).read_bytes() for name in ('melspectrogram.onnx', 'embedding_model.onnx', *WAKE_MODELS)}
     notices = '\n'.join([
-        '', '', f'---- Wake word: ONNX Runtime ({aar.stem}), openWakeWord models, {WAKE_MODEL} ----',
+        '', '', f'---- Wake word: ONNX Runtime ({aar.stem}), openWakeWord models, {", ".join(WAKE_MODELS)} ----',
         'ONNX Runtime: Copyright Microsoft Corporation, MIT License, https://github.com/microsoft/onnxruntime',
         'openWakeWord melspectrogram.onnx and embedding_model.onnx (release v0.5.1): Copyright David Scripka,',
         'Apache License 2.0, https://github.com/dscripka/openWakeWord (https://www.apache.org/licenses/LICENSE-2.0)',
-        f'{WAKE_MODEL} ("computer", "hey computer"): Home Assistant wake words community collection, MIT License,',
+        'hey_computer.onnx ("hey computer"): trained for jaxels with the openWakeWord training notebook, Dec 2026',
+        'computer_v2.onnx ("computer", "hey computer"): Home Assistant wake words community collection, MIT License,',
         'https://github.com/fwartner/home-assistant-wakewords-collection', ''])
     return jar, libs, models, notices
 
@@ -248,7 +249,7 @@ def main():
             'certificateSha256': cert.group(1) if cert else None}
     (args.out / 'jaxels-spot.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
     print(f'jaxels-spot {name} ({code}): {apk} {apk.stat().st_size / 1e6:.1f} MB')
-    print(f'  brain files {count}, native libs {len(libs) + len(wake_libs)}, loading frames {len(frames)}, wake model {WAKE_MODEL}')
+    print(f'  brain files {count}, native libs {len(libs) + len(wake_libs)}, loading frames {len(frames)}, wake models {", ".join(WAKE_MODELS)}')
     print(f'  sha256 {digest}')
 
 

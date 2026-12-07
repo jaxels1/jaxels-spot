@@ -74,6 +74,13 @@ pct exec "$ID" -- curl -fsS -m 300 -o /dev/null http://localhost:11434/api/gener
 echo "==> After"
 report
 
+# On 6 December 2026 Ollama's model process grew to 8.3 GB (granite4:tiny-h measures 4.5 GB): these show what Ollama is
+# set to and which models are on its disk, so a bigger one loaded by mistake can be found and removed.
+echo "--- Ollama settings in compose.yaml:"
+pct exec "$ID" -- grep -E 'OLLAMA_[A-Z_]+:' /opt/jaxels/compose.yaml | sed 's/^ */    /' || true
+echo "--- Models on Ollama's disk:"
+pct exec "$ID" -- bash -c 'cd /opt/jaxels && docker-compose exec -T ollama ollama list' 2>/dev/null | sed 's/^/    /' || true
+
 TOTAL=$(free -m | awk '/^Mem:/ { print $2 }')
 SUM=$(for ct in $(pct list | awk 'NR > 1 && $2 == "running" { print $1 }'); do pct config "$ct" | awk -F': ' '$1 == "memory" { print $2 }'; done | awk '{ s += $1 } END { print s + 0 }')
 SUM=$(( SUM + $(qm list 2>/dev/null | awk 'NR > 1 && $3 == "running" { s += $4 } END { print s + 0 }') ))

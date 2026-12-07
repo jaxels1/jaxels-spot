@@ -115,9 +115,11 @@ async function compatible(p, history, system, tools, emit, signal) {
     ...(local ? { options: { num_predict: 600 } } : {}),
     ...(tools.length ? { tools: openTools(tools) } : {}),
   }, bearer(p.key), signal);
-  let text = '';
+  let text = '', usage;
   const calls = [];
   for await (const chunk of streamEvents(response, local ? 'lines' : 'sse')) {
+    // Ollama's last line gives the prompt's size and how long reading it took (short when it remembered most of it).
+    if (local && chunk.done && Number.isFinite(chunk.prompt_eval_count)) usage = { read: chunk.prompt_eval_count, readMs: (chunk.prompt_eval_duration || 0) / 1e6 };
     const update = local ? chunk.message : chunk.choices?.[0]?.delta;
     // Small home models write markdown even when told not to; its marks would be read out or shown.
     const words = typeof update?.content === 'string' && (local ? update.content.replace(/[*#`]+/g, '') : update.content);
@@ -132,7 +134,7 @@ async function compatible(p, history, system, tools, emit, signal) {
       if (local) calls.push(call); else calls[delta.index ?? index] = call;
     }
   }
-  return { role: 'assistant', text, calls: calls.filter((call) => call?.name) };
+  return { role: 'assistant', text, calls: calls.filter((call) => call?.name), ...(usage ? { usage } : {}) };
 }
 
 function blocks(history, provider) {
