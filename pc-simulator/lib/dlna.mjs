@@ -20,7 +20,7 @@ const SERVICES = {
   rc: { type: 'urn:schemas-upnp-org:service:RenderingControl:1', id: 'urn:upnp-org:serviceId:RenderingControl' },
   cm: { type: 'urn:schemas-upnp-org:service:ConnectionManager:1', id: 'urn:upnp-org:serviceId:ConnectionManager' },
 };
-const SINK = ['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/aac', 'audio/x-m4a', 'audio/flac', 'audio/x-flac', 'audio/wav', 'audio/x-wav', 'audio/L16', 'audio/ogg', 'audio/opus', 'audio/webm', 'application/ogg']
+const SINK = ['video/mp4', 'video/webm', 'video/x-m4v', 'video/quicktime', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/aac', 'audio/x-m4a', 'audio/flac', 'audio/x-flac', 'audio/wav', 'audio/x-wav', 'audio/L16', 'audio/ogg', 'audio/opus', 'audio/webm', 'application/ogg']
   .map((mime) => `http-get:*:${mime}:*`).join(',');
 
 const escapeXml = (text) => String(text ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]);
@@ -136,7 +136,9 @@ export function createDlna({ dataDir, port, name, play, control, now, volume, lo
       if (!/^https?:\/\//i.test(uri)) throw Object.assign(new Error('Only http and https can be played.'), { code: 714 });
       const art = tag(meta, 'albumArtURI');
       current = { uri, title: tag(meta, 'title') || 'Cast', artist: tag(meta, 'artist') || tag(meta, 'creator') || tag(meta, 'album') || '',
-        art: /^https?:\/\//i.test(art) ? art : '', duration: seconds(/duration="([^"]+)"/.exec(meta)?.[1]?.split('.')[0]) || 0 };
+        art: /^https?:\/\//i.test(art) ? art : '', duration: seconds(/duration="([^"]+)"/.exec(meta)?.[1]?.split('.')[0]) || 0,
+        // A video (played on the screen): said so by its class or its format, or by the file's ending when there is no metadata.
+        video: /videoItem/i.test(tag(meta, 'class')) || /protocolInfo="[^"]*:video\//i.test(meta) || (!meta && /\.(?:mp4|m4v|webm|mov)(?:\?|$)/i.test(uri)) };
       log(`Casting · ${current.title}`);
       // A new address while one of ours plays: it plays at once. Otherwise it waits for Play, as the standard says.
       if (ours()?.playing) castId = await play(current);

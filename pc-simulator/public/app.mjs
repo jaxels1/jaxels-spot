@@ -16,6 +16,10 @@ import { createBedtime } from './bedtime.mjs';
 import { createGlance } from './glance.mjs';
 import { createNightClock, levels, stepForLux } from './night-clock.mjs';
 import { createRinger } from './ring.mjs';
+import { localize, tr } from './i18n.mjs';
+import { createPhotoFrame } from './photos.mjs';
+import { createVideoScreen } from './video.mjs';
+import { FONTS, THEMES } from './look.mjs';
 import { createSleepSounds } from './sleep-sounds.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -118,12 +122,12 @@ window.addEventListener('message', (event) => {
     return;
   }
   if (event.data?.jaxelsShell !== 'ready' || shellReady) return;
-  shellReady = true; updateFace(true);
+  shellReady = true; updateFace(true); applyLook();
   if (shown && baseMode !== 'browsing') sendShell('reaction', shown.visual);
   // The Spot's launcher starts where Android's boot animation ends: the loading lights, then the eyes open.
   else if (bootPending) sendBoot();
   bootPending = false;
-  if (quickOpen) sendShell('menu', { open: true, title: 'Quick Menu' });
+  if (quickOpen) sendShell('menu', { open: true, title: tr('Quick Menu') });
 });
 
 function requestShellReady() {
@@ -137,10 +141,14 @@ function updateFace(force = false) {
   lease.setBusy(busy);
   $('interrupt').disabled = !(busy || capture || alarmOn());
   const mode = muted ? 'muted' : alarmOn() ? 'alarm' : capture ? 'listening' : searches.size ? 'browsing' : works.size ? 'thinking' : played || textActing ? 'speaking' : serviceState !== 'idle' ? serviceState :
-    handsFree && readyNative ? 'listening' : night || Number($('ambient').value) < 15 || performance.now() - lastInteraction > 240000 ? 'night' :
+    handsFree && readyNative ? 'listening' : night || Number($('ambient').value) < 15 || (performance.now() - lastInteraction > 240000 && !photosOn()) ? 'night' :
     activeTimer ? 'timer' : 'idle';
   if (mode !== baseMode && (mode === 'muted' || mode === 'night')) { lease.clear(); shown = null; }
   const label = (mode === 'browsing' && searches.values().next().value === 'Google Search' ? 'Searching Google' : mode === 'speaking' && textActing && !played ? 'Replying' : labels[mode]) + (mode === 'idle' && offline ? ' · Offline wake enabled' : '');
+  // The photo frame (photos.mjs): idle long enough with it on, or asked for, and nothing else on the screen.
+  const quiet = mode === 'idle' && !glance?.kind && !playerView?.visible && !videoScreen?.showing && !lease.busy;
+  if (quiet && (photosAsked || (photosOn() && performance.now() - lastInteraction > state.settings.photos.after * 60_000))) void photoFrame?.show();
+  else if (photoFrame?.showing && !quiet) { photosAsked = false; photoFrame.hide(); }
   const faceState = $('face-state');
   if (faceState.textContent !== label) faceState.textContent = label;
   if (faceState.dataset.mode !== mode) faceState.dataset.mode = mode;
@@ -653,6 +661,7 @@ function toggleMute() {
   // In microphone mode the mute button mutes what the computer hears.
   if (micState) { micState.muted = !micState.muted; native('micMute', micState.muted); updateFace(); return; }
   muted = !muted;
+  if (!remote) audio.muteSound(muted);
   if (muted) { void interrupt(); stopAllVoice(); }
   $('mute').setAttribute('aria-pressed', String(muted)); $('mute').setAttribute('aria-label', muted ? 'Unmute microphone' : 'Mute microphone');
   $('mute').title = muted ? 'Unmute microphone' : 'Mute microphone'; $('mute').firstElementChild.src = `/assets/${muted ? 'mute' : 'unmute'}.svg`;
@@ -663,7 +672,7 @@ function toggleMute() {
 function setVolume(value) {
   value = clamp(Number(value), 0, 100); $('volume').value = value; $('volume-value').value = `${value}%`;
   // On the Spot the hardware volume does the attenuation, so the page plays at full level.
-  audio.setVolume(spot ? 1 : value / 100); localStorage.setItem('jaxels-volume', value);
+  audio.setVolume(spot ? 1 : value / 100); videoScreen?.setVolume(spot ? 1 : value / 100); localStorage.setItem('jaxels-volume', value);
 }
 
 // Asked by voice (lib/device.mjs): the volume changes at once, so its "Volume 6." is heard at the new level. Turning
@@ -816,7 +825,8 @@ function receive(event) {
     case 'sleep': if (!remote && sleepSounds) { if (data.stop) sleepSounds.stop(); else void sleepSounds.play([data.kind, data.also].filter(Boolean), data.minutes * 60_000); } break;
     case 'monitor': monitorListeners(Number(data.listeners) || 0); break;
     case 'sounds': state.sounds = data.sounds || []; state.hasAlarmSound = state.sounds.includes('alarm'); loadOwnSounds(); break;
-    case 'glance': if (!remote) { if (data.kind) void glance?.open(data.kind); else glance?.close(); } break;
+    case 'photos': if (!remote) { photosAsked = data.show === true; if (!photosAsked) photoFrame?.hide(); lastInteraction = performance.now(); updateFace(true); } break;
+    case 'glance': if (!remote) { if (data.kind) void glance?.open(data.kind, { list: data.list, view: data.view }); else glance?.close(); } break;
     // Home Assistant's Announce (lib/ha-mqtt.mjs): the chime, then the words in jaxels' voice.
     case 'announce': if (!remote && data.text) { wake(); bedtime?.tick(); void audio.announceSound().catch(() => {}); audio.enqueue({ text: String(data.text).slice(0, 200) }); note(`Announcement · ${data.text}`); log('Announcement from Home Assistant'); } break;
     case 'error': powerAfterReply = ''; resetPerformance(); searches.clear(); currentTurn = ''; note(data.message, true); log(data.message); setMode('idle');
@@ -831,8 +841,12 @@ function receive(event) {
       if (typeof data.wakeNeedsHey === 'boolean' && state.settings) { state.settings.wakeNeedsHey = data.wakeNeedsHey; syncWake(); }
       if (data.bedtime && state.settings) { state.settings.bedtime = data.bedtime; bedtime?.tick(); }
       if (data.wakeSensitivity && state.settings) { state.settings.wakeSensitivity = data.wakeSensitivity; syncWake(); }
-      if (typeof data.language === 'string' && state.settings) state.settings.language = data.language;
+      if (typeof data.language === 'string' && state.settings) { state.settings.language = data.language; localize(data.language, $('face').closest('section')); }
       if (data.wakeWords && state.settings) { state.settings.wakeWords = data.wakeWords; syncWake(); }
+      if (data.photos && state.settings) { state.settings.photos = data.photos; updateFace(true); }
+      if (data.look && state.settings) { state.settings.look = data.look; applyLook(); }
+      if (typeof data.soundPack === 'string') audio.pack = data.soundPack;
+      if (data.voiceLevel) audio.setVoice(data.voiceLevel);
       break;
     case 'voice_error':
       note(data.message, true);
@@ -855,10 +869,17 @@ function receive(event) {
     case 'spotify': if (!remote) music.spotify(data); break;
     case 'airplay': if (!remote) music.airplay(data); break;
     case 'ring': ringer?.stop(data.stop || 'stopped'); break;
+    case 'video':
+      if (remote || !videoScreen) break;
+      if (data.action === 'play') { music.command({ action: 'stop' }); photoFrame?.hide(); glance?.close?.(); void videoScreen.play(data).then(() => updateFace(true)); }
+      else videoScreen.command(data);
+      break;
     case 'music':
       if (remote) break;
       if (data.action === 'lyrics' || data.action === 'cover') playerView?.lyrics(data.action === 'lyrics');
-      else music.command(data);
+      // While a video plays, pause, resume, seek and stop are for it.
+      else if (data.action !== 'play' && videoScreen?.command(data)) break;
+      else { if (data.action === 'play') videoScreen?.close('music'); music.command(data); }
       break;
     case 'alarm': if (micState) endMic(); if (remote) { log(`${data.alarm.kind} fired · ${data.alarm.label}`); void companion.refreshRecords(); } else playAlarm(data.alarm); break;
     case 'alarms_changed': case 'memory_changed': void companion.refreshRecords(); break;
@@ -888,7 +909,7 @@ function openQuick(open) {
     if (!shellReady) radial.hidden = true;
   }
   if (!shellReady) radial.style.setProperty('--menu-progress', open ? 1 : 0);
-  sendShell('menu', { open, title: 'Quick Menu' });
+  sendShell('menu', { open, title: tr('Quick Menu') });
 }
 
 // fromLoading: the Spot's launcher starts where Android's boot animation ends, at the loading lights.
@@ -1012,7 +1033,7 @@ function syncControls() {
   for (const [name, on] of Object.entries(pressed)) radial.querySelector(`[data-quick=${name}]`).setAttribute('aria-pressed', String(on));
   radial.querySelectorAll('[data-slider]').forEach(showLevel);
   showBrain();
-  void api('state').then(({ settings, sounds }) => { if (settings) { state.settings = settings; showBrain(); } state.sounds = sounds || []; loadOwnSounds(); }).catch(() => {});
+  void api('state').then(({ settings, sounds }) => { if (settings) { state.settings = settings; showBrain(); localize(settings.language, $('face').closest('section')); } state.sounds = sounds || []; loadOwnSounds(); }).catch(() => {});
 }
 radial.querySelectorAll('[data-slider]').forEach((element) => {
   const slider = sliders[element.dataset.slider];
@@ -1190,7 +1211,7 @@ function openPower(open) {
     updateCheck++; power.querySelector('[data-power="update"] span').textContent = 'Check for updates';
     power.querySelector('button').focus({ preventScroll: true }); powerTimer = setTimeout(() => openPower(false), 9000);
   }
-  sendShell('menu', { open, title: 'Power' });
+  sendShell('menu', { open, title: tr('Power') });
 }
 // Check for updates asks the launcher's updater to look at GitHub now and shows its answer in the row. A newer release
 // downloads and installs by itself, then jaxels restarts on it.
@@ -1244,6 +1265,24 @@ onSpot('monitor-sound', ({ pcm }) => { if (monitoring && !muted && pcm) void api
 onSpot('resume', () => { wake(); updateFace(true); bedtime?.touched(); });
 onSpot('bedtime', ({ fallback }) => { if (fallback) bedtime?.fellBack(); });
 
+// The look (look.mjs): the eyes' theme goes to the shell, the font to the screens.
+function applyLook() {
+  const look = state.settings?.look || {};
+  sendShell('theme', { tint: THEMES[look.theme]?.tint || null });
+  document.documentElement.style.setProperty('--screen-font', FONTS[look.font]?.css || 'system-ui');
+}
+// A tap on a button of the round screen: the sound pack's tap, if it has one (the jaxels pack has none).
+if (!remote) document.addEventListener('pointerdown', (event) => {
+  if (event.target.closest?.('button') && !event.target.closest('#settings, .settings, dialog')) void audio.notes('button').catch(() => {});
+}, true);
+// Video cast to the Spot (public/video.mjs, lib/dlna.mjs).
+const videoScreen = !remote && $('video-screen') ? createVideoScreen({ element: $('video-screen'), log, volume: () => audio.volume,
+  report: (state) => void api('music/state', state).catch(() => {}), onEnd: () => updateFace(true) }) : null;
+// The photo frame (public/photos.mjs, lib/photos.mjs).
+let photosAsked = false;
+const photosOn = () => state.settings?.photos?.on === true;
+const photoFrame = !remote && $('photo-frame') ? createPhotoFrame({ element: $('photo-frame'), fetchJson: (path) => api(path), settings: () => state.settings?.photos || {}, log,
+  onTap: () => { photosAsked = false; lastInteraction = performance.now(); updateFace(true); } }) : null;
 // Glance screens (public/glance.mjs, lib/glance.mjs) over the face.
 const glance = !remote && $('glance') ? createGlance({ element: $('glance'), fetchJson: (path) => api(path), post: (path, input) => api(path, input), log,
   onChange: (open) => { lastInteraction = performance.now(); updateFace(true); } }) : null;
@@ -1377,6 +1416,8 @@ audio.language = () => { const lang = String(state.settings?.language || '').tri
 setVolume(localStorage.getItem('jaxels-volume') ?? 75); updateFace(true);
 setInterval(() => updateFace(), 2000);
 const events = new EventSource(`/api/events?client=${client}`);
+// The Spot's screens in the home's language (i18n.mjs); a change arrives with the settings event.
+void api('state').then(({ settings }) => { localize(settings?.language, $('face').closest('section')); if (settings) { state.settings ||= settings; state.settings.look = settings.look; applyLook(); audio.pack = settings.soundPack; audio.setVoice(settings.voiceLevel); } }).catch(() => {});
 events.onmessage = receive;
 events.onerror = () => {
   online = false; stopAllVoice();

@@ -68,6 +68,8 @@ public final class BrainService extends Service {
         } catch (RuntimeException e) { Log.w(HomeActivity.TAG, "no multicast lock", e); }
         // Again once the brain is up: it knows the home server's address, which the first check may have missed.
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> Clock.check(this), 75_000);
+        // A version just installed by the updater is on trial (Updater.trial): it goes back if its brain never answers.
+        Updater.trial(this);
     }
 
     @Override

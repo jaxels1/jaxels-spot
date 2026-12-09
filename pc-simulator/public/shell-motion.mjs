@@ -314,7 +314,7 @@ function sculptedEye(spec,index,seconds,extra={}) {
     spec.scaleX*sx*shutter.width*squash,spec.scaleY*sy*shutter.height*squash*(1-winkClose)*(1+stretch+.105*energy),radians(spec.rotationDeg)+tilt+turn,
     Math.min(1,spec.topLidDepth+lid),spec.topLidAngleDeg,spec.topLidCurve,spec.bottomLidDepth,spec.bottomLidAngleDeg,spec.bottomLidCurve];
   // A blink must reach the closed shutter, so the material uses the stiff blink spring while it plays.
-  return {shape:rigContour(rig),rig,color:hex(spec.color).map((n)=>n*light),glowColor:hex(spec.glowColor),
+  return {shape:rigContour(rig),rig,color:eyeHex(spec.color).map((n)=>n*light),glowColor:eyeHex(spec.glowColor),
     halo:spec.glowRadius/16*(.9+.1*light+.10*energy),blinking:shutter.height<.999||winkClose>.02};
 }
 
@@ -335,7 +335,7 @@ function customEye(spec, side, seconds) {
   if (spec.animation === 'spin') turn += phase*2;
   if (spec.animation === 'scan') x += wiggle*38;
   if (spec.animation === 'wink') height *= 1 - .88*Math.max(0, Math.cos(phase*2))**24;
-  const color = hex(spec.color), halo = spec.glowRadius/16;
+  const color = eyeHex(spec.color), halo = spec.glowRadius/16;
   const transform = ([sx, sy]) => {
     const upper = -.5 + spec.topLidCut*.85 + Math.tan(radians(spec.topLidAngleDeg))*sx;
     const lower = .5 - spec.bottomLidCut*.85 + Math.tan(radians(spec.bottomLidAngleDeg))*sx;
@@ -403,6 +403,16 @@ function shapeControls(form) {
   return lineControls([center,top],[center,(top+bottom)/2],[center,bottom]).flat();
 }
 
+// The eyes' colour theme (public/look.mjs, sent as 'theme'): the blues of jaxels' own eyes take the theme's hue, moved as
+// far as each blue sits from jaxels' cyan; feelings' colours (red, pink, amber) keep theirs.
+let eyeTheme=null;
+function eyeHex(value) {
+  const rgb=hex(value);
+  if (!eyeTheme) return rgb;
+  const [h,s,l]=hsl(rgb);
+  if (h<168||h>228||s<.18) return rgb;
+  return fromHsl([(eyeTheme.hue+(h-195)+720)%360,Math.min(1,s*eyeTheme.sat),Math.min(.93,Math.max(.07,l+eyeTheme.light))]);
+}
 // Blending two hues in RGB passes through grey (cyan to coral reads as slate).
 // While a colour change is under way, keep at least the saturation of the colour it is heading to.
 function hsl([r,g,b]) {
@@ -1592,6 +1602,7 @@ if (embedded) {
     if (event.origin!==location.origin || event.source!==window.parent) return;
     const data=event.data;
     if (data?.jaxelsShell==='covered') { if (data.covered) shellCovered=true; else resumeFrames(); return; }
+    if (data?.jaxelsShell==='theme') { eyeTheme=data.tint&&Number.isFinite(data.tint.hue)?data.tint:null; resumeFrames(); return; }
     if (data?.jaxelsShell==='see-through') { seeThrough=Boolean(data.on); document.documentElement.classList.toggle('see-through',seeThrough); return; }
     if (data?.jaxelsShell==='menu-drag' || data?.jaxelsShell==='menu') resumeFrames();
     if (data?.jaxelsShell==='hello') {

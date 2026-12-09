@@ -5,6 +5,10 @@ import { builtins, clamp, expressionName } from '../public/eye-dsl.mjs';
 import { normalizeAnimation } from '../public/animation-dsl.mjs';
 import { homeUrl } from './home-assistant.mjs';
 import { nextDue, tidyRepeat } from './alarms.mjs';
+import { cleanLists } from './todo.mjs';
+import { icalUrl } from './ical.mjs';
+import { FONTS, THEMES } from '../public/look.mjs';
+import { SOUND_PACKS } from '../public/sound-packs.mjs';
 
 export const defaults = {
   provider: 'demo', mode: 'modular', personality: 'Be concise, curious, and friendly. You are the jaxels desk companion.',
@@ -28,6 +32,16 @@ export const defaults = {
   // Glance screens (lib/glance.mjs): the town for the weather and rain map (blank: Home Assistant's home location), and
   // degrees: auto (Fahrenheit in the US and a few others), c or f.
   weather: { place: '', units: 'auto' },
+  // Calendar links in iCal format (lib/ical.mjs), shown with Home Assistant's calendars.
+  calendars: { links: [] },
+  // The look (public/look.mjs): the eyes' colour theme and the screens' font.
+  look: { theme: 'ice', font: 'sans-serif' },
+  // jaxels' short built-in sounds (public/sound-packs.mjs).
+  soundPack: 'jaxels',
+  // How loud the voice is next to music and sounds, in percent (20–100).
+  voiceLevel: 100,
+  // The photo frame (lib/photos.mjs): photos when idle, from the phone and/or an Immich album.
+  photos: { on: false, after: 5, every: 20, clock: true, immich: { url: '', key: '', album: '' } },
   // How loud an alarm or timer rings (public/ring.mjs): 0 the speaker's volume, else that percent while it rings
   // (an alarm set to 70 wakes you even if the speaker was turned down to 10 last night).
   ring: { alarm: 0, timer: 0 },
@@ -37,6 +51,8 @@ export const defaults = {
   morning: { briefing: true },
   // Routines taught by voice (lib/routines.mjs): [{ phrase, steps }].
   routines: [],
+  // To-do and shopping lists by voice (lib/todo.mjs): [{ name, items: [{ text, done }] }].
+  lists: [],
   // The Spot's wake words (lib/wake-words.mjs): up to two; the second can use the home server or the cloud.
   wakeWords: { words: [], second: 'same' },
   // Home Assistant over MQTT (lib/ha-mqtt.mjs): the broker Home Assistant uses, as mqtt://host:1883 (key: its password).
@@ -148,12 +164,25 @@ export function openStore(directory) {
       // The night clock's brightness: 'auto' or a step '1' to '10' (text, like the default).
       if (!/^(auto|[1-9]|10)$/.test(String(next.bedtime.level))) next.bedtime.level = config.bedtime.level ?? 'auto';
       if (!['low', 'normal', 'high'].includes(next.wakeSensitivity)) next.wakeSensitivity = config.wakeSensitivity;
+      next.photos.after = Math.min(120, Math.max(1, Math.round(Number(next.photos.after)) || 5));
+      next.photos.every = Math.min(600, Math.max(5, Math.round(Number(next.photos.every)) || 20));
+      next.photos.immich.url = string(next.photos.immich.url, 200).trim();
+      next.photos.immich.album = string(next.photos.immich.album, 64).trim();
+      if (next.photos.immich.url && !/^https?:\/\/[^\s/]+/i.test(next.photos.immich.url)) throw new Error('Enter Immich as an address like http://192.168.1.20:2283.');
+      if (next.photos.immich.album && !/^[a-f0-9-]{36}$/i.test(next.photos.immich.album)) throw new Error("The album id is the long code at the end of the album's address in Immich.");
+      next.voiceLevel = Math.round(Math.min(100, Math.max(20, Number(next.voiceLevel) || 100)));
+      if (!Object.hasOwn(SOUND_PACKS, next.soundPack)) next.soundPack = config.soundPack || 'jaxels';
+      if (!Object.hasOwn(THEMES, next.look.theme)) next.look.theme = config.look?.theme || 'ice';
+      if (!Object.hasOwn(FONTS, next.look.font)) next.look.font = config.look?.font || 'sans-serif';
+      next.calendars.links = (Array.isArray(next.calendars.links) ? next.calendars.links : []).map((link) => string(link, 400).trim()).filter(Boolean).slice(0, 6);
+      for (const link of next.calendars.links) { try { icalUrl(link); } catch { throw new Error(`"${link.slice(0, 60)}" is not a calendar link. It starts with https:// or webcal://.`); } }
       next.weather.place = string(next.weather.place, 80).replace(/[^\p{L}\p{N} ,.'’-]+/gu, '').trim();
       if (!['auto', 'c', 'f'].includes(next.weather.units)) next.weather.units = config.weather?.units || 'auto';
       for (const kind of ['alarm', 'timer']) { const n = Math.round(Number(next.ring[kind])); next.ring[kind] = n >= 10 && n <= 100 ? n : 0; }
       next.mqtt.url = string(next.mqtt.url, 200).trim();
       next.wakeWords.words = [...new Set(next.wakeWords.words.filter((word) => typeof word === 'string' && /^[a-z_0-9]{2,20}$/.test(word)))].slice(0, 2);
       if (!['same', 'local', 'cloud'].includes(next.wakeWords.second)) next.wakeWords.second = 'same';
+      next.lists = cleanLists(next.lists);
       next.routines = next.routines.filter((r) => record(r) && Array.isArray(r.steps))
         .map((r) => ({ phrase: string(r.phrase, 60).toLowerCase(), steps: r.steps.map((step) => string(step, 200)).filter(Boolean).slice(0, 8) }))
         .filter((r) => r.phrase && r.steps.length);

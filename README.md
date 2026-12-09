@@ -21,21 +21,24 @@ buttons and updates itself from this repository's releases.
 - **Baby monitor:** a paired phone listens to the room live. It is off until you turn it on, and the Spot shows when someone is listening.
 - **Alarms and timers:** ramping alarms, snooze by voice, repeating alarms, your own sounds and a set loudness.
 - **Night:** a night clock in 4 styles (sleeping eyes, deep red, tonight's moon, hands) with automatic brightness from the light sensor, and light before an alarm.
-- **Screens:** swipe for the weather, a rain map, your calendar and your home by room. Also a music player with lyrics, and cameras by voice.
-- **Music:** YouTube Music (home server), internet radio and podcasts by voice. Spotify Connect, AirPlay, DLNA and casting from Home Assistant.
+- **Screens:** swipe for the weather (with official warnings from the US weather service and MeteoAlarm in Europe), a rain map, your calendar by day, week or month (Home Assistant or any iCal link), your to-do and shopping lists, and your home by room. Also a music player with lyrics, and cameras by voice.
+- **Photo frame:** photos from your phone or an Immich album fade behind the time when the Spot sits idle, or when you say "show my photos".
+- **Lists by voice:** "add milk and eggs to the shopping list", "what's on my to-do list". Kept on the Spot, or in Home Assistant's to-do lists.
+- **Look:** 14 eye colours ("make your eyes purple") and 13 fonts for the clock and screens, all built into the Spot.
+- **Sounds:** 7 sound packs for the wake, volume, listening-ended, button and microphone sounds, your own sound for each kind, and a voice loudness of its own.
+- **Music and video:** YouTube Music (home server), internet radio and podcasts by voice. Spotify Connect, AirPlay, DLNA and casting from Home Assistant. Videos cast to the Spot play on its round screen.
 - **Home Assistant:** the Spot shows up by itself over MQTT, with 14 entities (volume, night screen, announce, next alarm, now playing, firmware updates…). Assist and cameras work too.
-- **Languages:** it hears you and answers in your language.
-- **Updates:** signed releases install themselves from GitHub or from Home Assistant's update card.
+- **Languages:** it hears you and answers in your language, and the screens are translated into 12 languages.
+- **Updates:** signed releases install themselves from GitHub or from Home Assistant's update card. Each one is tested on the Spot before it installs, waits while something plays, and if it doesn't start properly afterwards, the Spot goes back to the version it had.
 
 ## Roadmap
 
-- Translated screens and settings
+- Translated settings page
 - Echo cancellation, so it hears you over its own music
 - Acting as a Bluetooth speaker
 - Calls (SIP) and an intercom between devices
-- Photos behind the clock
 - "Stop" with no wake word while something rings or plays
-- Deeper Home Assistant support (to-do lists, replies on other speakers)
+- Deeper Home Assistant support (replies on other speakers, dashboards)
 - v1.0.0: the first stable release
 
 ## Layout

@@ -30,13 +30,16 @@ import { languageCode, replyLanguage } from './lib/language.mjs';
 import { sleepCommand, sleepReply, sleepTimerCommand, sleepTimerReply } from './lib/sleep.mjs';
 import { alarmDone, morningBriefing } from './lib/morning.mjs';
 import { WAKE_WORDS, stripWake, wakeHeardFor } from './lib/wake-words.mjs';
+import { THEMES, lookCommand } from './public/look.mjs';
+import { createPhotoStore, framePhotos, immichPhoto, photosCommand } from './lib/photos.mjs';
+import { applyTodo, homeTodo, homeTodoApply, homeTodoItems, tickTodo, todoCommand } from './lib/todo.mjs';
 import { listReply, routineCommand, sayStep, taughtReply, withRoutine } from './lib/routines.mjs';
-import { calendarLine, glanceCalendar, glanceCommand, glanceHome, glanceRadar, glanceTile, glanceToggle, glanceWeather, weatherLine } from './lib/glance.mjs';
+import { calendarLine, calendarView, glanceCalendar, glanceCommand, glanceHome, glanceRadar, glanceTile, glanceToggle, glanceWeather, weatherLine } from './lib/glance.mjs';
 import { createAirplay } from './lib/airplay.mjs';
 import { createMdns } from './lib/mdns.mjs';
 import { Readable } from 'node:stream';
 import { readSnooze } from './lib/alarms.mjs';
-import { findCamera, findHomeAssistant, homeAsk, homeKind, homeReady, homeTest, sendCamera } from './lib/home-assistant.mjs';
+import { findCamera, findHomeAssistant, homeAsk, homeCall, homeKind, homeReady, homeTest, sendCamera } from './lib/home-assistant.mjs';
 import { checkAll, discover, modelChoices, setupPatch, setupState } from './lib/setup.mjs';
 
 const port = Number(process.env.JAXELS_PORT || 8080);
@@ -174,6 +177,9 @@ const toPages = (type, data) => {
 // Spotify Connect: the Spot as a speaker in the Spotify app (lib/spotify.mjs; only where librespot is, the Spot).
 let spotify = null, airplay = null;
 // Where the internet comes from: the home network or the relay (settings, Connections, Internet).
+// The updater's test of a new version (Updater.java preflight): an empty data folder on 127.0.0.1, with nothing that
+// would show up on the network (Spotify Connect, AirPlay).
+if (process.env.JAXELS_PREFLIGHT === '1') store.save({ spotify: { on: false }, airplay: { on: false } });
 spotify = createSpotify({ dataDir: directory, config: () => store.config, toPages, log: (text) => toPages('log', { text }) });
 spotify.apply();
 process.on('exit', () => spotify.stop());
@@ -186,7 +192,8 @@ const dlna = createDlna({ dataDir: directory, port, name: () => store.config.spo
   play(item) {
     const id = `^${++castCount}`;
     casts.set(id, item); if (casts.size > 20) casts.delete(casts.keys().next().value);
-    toPages('music', { action: 'play', tracks: [{ id, title: item.title, artist: item.artist, seconds: item.duration || 0, source: 'cast' }] });
+    if (item.video) toPages('video', { action: 'play', id, src: `/api/music/audio/${id}`, title: item.title, artist: item.artist, seconds: item.duration || 0 });
+    else toPages('music', { action: 'play', tracks: [{ id, title: item.title, artist: item.artist, seconds: item.duration || 0, source: 'cast' }] });
     return id;
   },
   control(action, value) { toPages('music', action === 'seek' ? { action, seconds: value } : { action }); },
@@ -212,6 +219,24 @@ airplay = createAirplay({ dataDir: directory, config: () => store.config, host: 
   lookupDacp: process.env.JAXELS_AIRPLAY_DACP ? async () => Number(process.env.JAXELS_AIRPLAY_DACP) : null });
 airplay.apply();
 // jaxels as a Home Assistant device over MQTT (lib/ha-mqtt.mjs), when a broker is set in Settings.
+// Lists (lib/todo.mjs): Home Assistant's to-do list of the same name when there is one, else the list kept here.
+const haCall = (config) => (path, options = {}) => homeCall(config.home, path, { ...options, signal: options.signal || AbortSignal.timeout(8000) });
+async function todoDo(config, asked) {
+  const name = asked.add?.list || asked.remove?.list || asked.read?.list || asked.clear?.list || '';
+  const entity = name && homeReady(config.home) ? await homeTodo(haCall(config), name).catch(() => null) : null;
+  if (entity) return homeTodoApply(haCall(config), entity, asked);
+  const done = applyTodo(store.config.lists, asked);
+  store.save({ lists: done.lists });
+  return done;
+}
+async function todoScreen(config, name) {
+  const kept = config.lists || [];
+  const chosen = name || kept.find((list) => list.items.some((item) => !item.done))?.name || 'shopping';
+  const entity = homeReady(config.home) ? await homeTodo(haCall(config), chosen).catch(() => null) : null;
+  const items = entity ? await homeTodoItems(haCall(config), entity) : kept.find((list) => list.name === chosen)?.items || [];
+  return { list: chosen, items, lists: kept.map((list) => list.name), shared: Boolean(entity) };
+}
+const photoStore = createPhotoStore(directory);
 let glanceNow = 'face';
 const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAXELS_VERSION || '', config: () => store.config, log: (text) => toPages('log', { text }),
   save(patch) { const settings = store.save(patch); toPages('settings', { bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity }); },
@@ -571,6 +596,8 @@ async function turn(session, input) {
   const stepQuick = async (step, run) => {
     const words = sayStep(step);
     if (words) return { reply: words };
+    const todo = todoCommand(step);
+    if (todo) return { todo };
     const found = deviceCommand(step, { volume: volumeNow }) || sleepTimerCommand(step) || quickCommand(step, store.alarms()) || sleepCommand(step, sleepUntil > Date.now()) || musicCommand(step, playingNow(), false);
     if (found) return found.confirm || found.music === 'ask' ? null : found;
     const kind = glanceCommand(step);
@@ -666,11 +693,29 @@ async function turn(session, input) {
       if (!quick.sleep.none) toPages('sleep', quick.sleep.stop ? { stop: true } : { kind: quick.sleep.kind, also: quick.sleep.also, minutes: quick.sleep.minutes });
       quick.reply = sleepReply(quick.sleep);
     }
+    if (quick.look) {
+      const settings = store.save({ look: { theme: quick.look.theme } });
+      toPages('settings', { look: settings.look });
+      quick.reply = quick.look.theme === 'ice' ? '[[joy]] Back to my own blue.' : `[[joy]] ${THEMES[quick.look.theme].name} it is.`;
+    }
+    if (quick.photos) {
+      const count = quick.photos.show ? (await framePhotos(photoStore, config, signal)).length : 0;
+      if (!quick.photos.show) { emit('photos', { show: false }); quick.reply = '[[nod]] Okay.'; }
+      else if (!count) quick.reply = 'There are no photos yet. Add some on your phone: Settings, Photo frame.';
+      else { emit('photos', { show: true }); quick.reply = ''; }
+    }
+    if (quick.todo) {
+      try {
+        const done = await todoDo(config, quick.todo);
+        quick.reply = done.reply;
+        if (done.show) emit('glance', { kind: 'todo', list: done.show });
+      } catch (error) { quick.reply = message(error); }
+    }
     if (quick.glance) {
-      emit('glance', { kind: quick.glance });
+      emit('glance', { kind: quick.glance, view: quick.view });
       try {
         if (quick.glance === 'weather') quick.reply = weatherLine(await glanceWeather(config, signal));
-        else if (quick.glance === 'calendar') quick.reply = calendarLine(await glanceCalendar(config, signal));
+        else if (quick.glance === 'calendar') quick.reply = calendarLine(await glanceCalendar(config, signal, new Date(), quick.view || 'day'));
         else quick.reply = quick.glance === 'radar' ? "Here's the rain map." : "Here's your home.";
       } catch (error) { quick.reply = message(error); }
     }
@@ -748,7 +793,11 @@ async function turn(session, input) {
       const alarmStopped = lastRang && !lastRang.briefed && Date.now() - lastRang.at < 10 * 60_000 && alarmDone(plain(command)) && briefingOn(config);
       // Routines taught by voice (lib/routines.mjs): teaching, listing, forgetting and running one. Yours win over jaxels' own.
       const routine = routineCommand(command, config.routines || []);
-      quick = (alarmStopped && { morning: 'alarm' }) || (routine && { routine }) || (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || sleepTimerCommand(command) || quickCommand(command, store.alarms()) || sleepCommand(command, sleepUntil > Date.now() && !playingNow()?.playing) || musicCommand(command, playingNow(), askedSong);
+      // Lists by voice (lib/todo.mjs): "add milk to the shopping list", "what's on my to-do list".
+      const todo = todoCommand(command);
+      const photos = photosCommand(plain(command));
+      const look = lookCommand(plain(command));
+      quick = (alarmStopped && { morning: 'alarm' }) || (routine && { routine }) || (todo && { todo }) || (photos && { photos }) || (look && { look }) || (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || sleepTimerCommand(command) || quickCommand(command, store.alarms()) || sleepCommand(command, sleepUntil > Date.now() && !playingNow()?.playing) || musicCommand(command, playingNow(), askedSong);
       // "Snooze" just after an alarm rang (the wake word stopped it): it rings again in 9 minutes, or as many as said.
       const snoozeFor = !quick && lastRang && Date.now() - lastRang.at < 20 * 60_000 ? readSnooze(plain(command)) : 0;
       if (snoozeFor) quick = { snooze: { label: lastRang.label, minutes: snoozeFor } };
@@ -760,7 +809,7 @@ async function turn(session, input) {
       // "Show the weather", "what's on my calendar", "show my lights": a glance screen (lib/glance.mjs), no model.
       // Weather and the rain map need a place (a town in Settings, or Home Assistant's home): without one the assistant
       // answers as before (it asks which city, or searches), rather than "set your town".
-      if (!quick) { const kind = glanceCommand(command); if (kind && (!['weather', 'radar'].includes(kind) || config.weather?.place || homeReady(config.home))) quick = { glance: kind }; }
+      if (!quick) { const kind = glanceCommand(command); if (kind && (!['weather', 'radar'].includes(kind) || config.weather?.place || homeReady(config.home))) quick = { glance: kind, ...(kind === 'calendar' ? { view: calendarView(command) } : {}) }; }
       if (!quick && homeReady(config.home) && homeKind(command)) quick = await homeQuick(command);
       if (quick) { thinking.abort(); return true; }
       emit('state', { state: 'thinking' });
@@ -1011,7 +1060,7 @@ async function api(request, response, url) {
     const settings = store.save(input);
     if (JSON.stringify(store.config.internet) !== before) void internet.changed();
     spotify.apply(); airplay.apply(); haMqtt.apply();
-    toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey, bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity, language: settings.language, wakeWords: settings.wakeWords });
+    toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey, bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity, language: settings.language, wakeWords: settings.wakeWords, photos: store.publicConfig().photos, look: settings.look, soundPack: settings.soundPack, voiceLevel: settings.voiceLevel });
     // Baby monitor turned off: whoever listens is let go.
     if (!settings.monitor?.on && monitorListeners.size) { for (const listener of monitorListeners) listener.end(); monitorListeners.clear(); toPages('monitor', { listeners: 0 }); }
     // The music player's look changes nothing a conversation depends on: saving only that leaves the turns alone.
@@ -1056,10 +1105,51 @@ async function api(request, response, url) {
   const stream = /^\/api\/music\/(audio|art)\/(~[a-z0-9]{6,16})$/.exec(url.pathname);
   if (request.method === 'GET' && stream) return relayStream(stream[1], stream[2], request, response, headers);
   // Glance screens (lib/glance.mjs): their data, the map and radar pictures, and a tap on a home tile.
+  // Lato and Rubik for the look (public/look.mjs): Android lists them in /product/fonts, but the WebView does not offer
+  // them by name, so the page loads them from here. Only these six files; elsewhere (a PC) it is 404 and a local font stands in.
+  const font = /^\/api\/fonts\/((?:Lato|Rubik)-(?:Regular|Medium|Bold)\.ttf)$/.exec(url.pathname);
+  if (request.method === 'GET' && font) {
+    try { const body = readFileSync(`/product/fonts/${font[1]}`); response.writeHead(200, { ...headers, 'content-type': 'font/ttf', 'cache-control': 'max-age=604800' }); return response.end(body); }
+    catch { return json(response, 404, { error: 'This font is not on this device.' }); }
+  }
+  // The photo frame (lib/photos.mjs): the list, one photo, a photo from the phone, and removing them.
+  if (action === 'GET /api/photos') return json(response, 200, { photos: await framePhotos(photoStore, store.config, AbortSignal.timeout(12_000)), kept: photoStore.list().length });
+  const photo = /^\/api\/photos\/(k|i)-([a-f0-9-]{16,36})$/.exec(url.pathname);
+  if (request.method === 'GET' && photo) {
+    const found = photo[1] === 'k' ? { type: 'image/jpeg', body: photoStore.read(photo[2]) } : await immichPhoto(store.config.photos.immich, photo[2], AbortSignal.timeout(15_000)).catch(() => null);
+    if (!found?.body) { response.writeHead(404, headers); return response.end(); }
+    response.writeHead(200, { ...headers, 'content-type': found.type, 'content-length': found.body.length, 'cache-control': 'max-age=3600' });
+    return response.end(found.body);
+  }
+  if (action === 'POST /api/photos') {
+    const input = await body(request);
+    try {
+      if (input.clear === true) photoStore.clear();
+      else if (typeof input.remove === 'string') photoStore.remove(input.remove.replace(/^k-/, ''));
+      else photoStore.save(Buffer.from(string(input.jpeg, 1_300_000), 'base64'));
+      return json(response, 200, { kept: photoStore.list().length });
+    } catch (error) { return json(response, 400, { error: message(error), kept: photoStore.list().length }); }
+  }
+  // The lists screen (lib/todo.mjs): one list's things, and a tap that ticks one off.
+  if (action === 'GET /api/glance/todo') {
+    try { return json(response, 200, await todoScreen(store.config, string(url.searchParams.get('list'), 40))); }
+    catch (error) { return json(response, 200, { error: message(error) }); }
+  }
+  if (action === 'POST /api/glance/todo') {
+    const input = await body(request), name = string(input.list, 40), text = string(input.text, 120);
+    try {
+      const entity = homeReady(store.config.home) ? await homeTodo(haCall(store.config), name) : null;
+      if (entity) {
+        const item = (await homeTodoItems(haCall(store.config), entity)).find((had) => had.text === text);
+        if (item) await haCall(store.config)('api/services/todo/update_item', { method: 'POST', body: { entity_id: entity, item: text, status: item.done ? 'needs_action' : 'completed' } });
+      } else store.save({ lists: tickTodo(store.config.lists, name, text) });
+      return json(response, 200, await todoScreen(store.config, name));
+    } catch (error) { return json(response, 200, { error: message(error) }); }
+  }
   const glance = /^\/api\/glance\/(weather|radar|calendar|home)$/.exec(url.pathname);
   if (request.method === 'GET' && glance) {
     const read = { weather: glanceWeather, radar: glanceRadar, calendar: glanceCalendar, home: glanceHome }[glance[1]];
-    try { return json(response, 200, await read(store.config, AbortSignal.timeout(12_000))); }
+    try { return json(response, 200, await read(store.config, AbortSignal.timeout(12_000), new Date(), ['week', 'month'].includes(url.searchParams.get('view')) ? url.searchParams.get('view') : 'day')); }
     catch (error) { return json(response, 200, { error: message(error) }); }
   }
   const tile = /^\/api\/glance\/tile\/(base|radar)\/(?:([a-f0-9]{6,40})\/)?(\d{1,2})\/(\d{1,4})\/(\d{1,4})$/.exec(url.pathname);

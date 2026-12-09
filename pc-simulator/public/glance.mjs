@@ -7,8 +7,10 @@
 //   radar     the last hour of rain over a dark map, looping, home as a dot in the middle
 //   calendar  today and tomorrow, the next thing largest
 //   home      round tiles by area; a tap switches one
+//   todo      a to-do or shopping list (lib/todo.mjs); a tap ticks a thing off, or back
 
-export const ORDER = ['weather', 'radar', 'calendar', 'home'];
+import { locale } from './i18n.mjs';
+export const ORDER = ['weather', 'radar', 'calendar', 'todo', 'home'];
 const IDLE_MS = 60_000, FRAME_MS = 650, SIZE = 480;
 
 const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -42,13 +44,13 @@ export function weatherMarkup(w, unitMark = '°') {
     return `${arc}<g class="g-hour${i === 0 ? ' now' : ''}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><text y="-7">${hour.temp}${unitMark}</text><text y="12" class="g-hour-at">${i === 0 ? 'now' : (hour.hour % 12 || 12)}</text></g>`;
   }).join('');
   const days = w.days.slice(1, 5).map((day) => {
-    const name = new Date(`${day.date}T12:00:00`).toLocaleDateString([], { weekday: 'short' });
+    const name = new Date(`${day.date}T12:00:00`).toLocaleDateString(locale(), { weekday: 'short' });
     return `<div class="g-day"><span>${esc(name)}</span>${weatherIcon(day.icon, true, 26)}<span>${day.max}°<small> ${day.min}°</small></span></div>`;
   }).join('');
   const today = w.days[0];
   return `<svg class="g-ring" viewBox="0 0 ${SIZE} ${SIZE}" aria-hidden="true"><circle cx="${c}" cy="${c}" r="${ring}" class="g-ring-track"/>${hours}</svg>`
     + `<div class="g-weather-mid">${weatherIcon(w.now.icon, w.now.day, 78)}<div class="g-temp">${w.now.temp}°</div>`
-    + `<div class="g-words">${esc(w.now.words)}${today ? ` · H ${today.max}° L ${today.min}°` : ''}</div><div class="g-place">${esc(w.place)}</div></div>`
+    + `<div class="g-words">${esc(w.now.words)}${today ? ` · H ${today.max}° L ${today.min}°` : ''}</div><div class="g-place">${esc(w.place)}</div>${(w.alerts?.length ? `<div class="g-alert ${esc(w.alerts[0].level)}" translate="no">⚠ ${esc(w.alerts[0].event)}${w.alerts[0].until ? ` · ${esc(new Date(w.alerts[0].until).toLocaleString(locale(), { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}` : ''}</div>` : '')}</div>`
     + `<div class="g-days">${days}</div>`;
 }
 
@@ -60,16 +62,64 @@ export function tileOf(latitude, longitude, zoom) {
 }
 
 export function calendarMarkup(c, now = new Date()) {
-  if (!c.events.length) return `<div class="g-title">${esc(now.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }))}</div><div class="g-empty">${c.calendars ? 'Nothing on today or tomorrow' : 'No calendars in Home Assistant yet'}</div>`;
+  if (c.view === 'week') return weekMarkup(c, now);
+  if (c.view === 'month') return monthMarkup(c, now);
+  if (!c.events.length) return `<div class="g-title">${esc(now.toLocaleDateString(locale(), { weekday: 'long', month: 'short', day: 'numeric' }))}</div><div class="g-empty">${c.calendars ? 'Nothing on today or tomorrow' : 'No calendars in Home Assistant yet'}</div>`;
   const endOfToday = new Date(now); endOfToday.setHours(23, 59, 59, 999);
   let tomorrowShown = false;
   const rows = c.events.map((event, i) => {
     const tomorrow = event.start > endOfToday.getTime();
     const split = tomorrow && !tomorrowShown ? (tomorrowShown = true, '<div class="g-split">Tomorrow</div>') : '';
-    const time = event.allDay ? 'All day' : new Date(event.start).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const time = event.allDay ? 'All day' : new Date(event.start).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' });
     return `${split}<div class="g-event${i === 0 ? ' first' : ''}"><span class="g-when">${esc(time)}</span><span class="g-what">${esc(event.title)}${event.where ? `<small>${esc(event.where)}</small>` : ''}</span></div>`;
   }).join('');
-  return `<div class="g-title">${esc(now.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }))}</div><div class="g-events">${rows}</div>`;
+  return `<div class="g-title">${esc(now.toLocaleDateString(locale(), { weekday: 'long', month: 'short', day: 'numeric' }))}</div><div class="g-events">${rows}</div>`;
+}
+
+/** A list's markup: its things to tap, the ticked ones struck through at the end. */
+export function todoMarkup(t) {
+  const title = t.list === 'shopping' ? 'Shopping list' : t.list === 'to-do' ? 'To-do list' : t.list.charAt(0).toUpperCase() + t.list.slice(1);
+  const items = [...t.items.filter((item) => !item.done), ...t.items.filter((item) => item.done)].slice(0, 9);
+  const rows = items.map((item) => `<button type="button" class="g-todo${item.done ? ' done' : ''}" data-text="${esc(item.text)}"><i aria-hidden="true"></i><span class="g-what">${esc(item.text)}</span></button>`).join('');
+  return `<div class="g-title"${/list$/.test(title) ? '' : ' translate="no"'}>${esc(title)}</div>${rows ? `<div class="g-todos" data-list="${esc(t.list)}">${rows}</div>` : '<div class="g-empty">Nothing on this list</div>'}${t.items.length > items.length ? `<div class="g-more">and ${t.items.length - items.length} more</div>` : ''}`;
+}
+
+// The next seven days: each day with something on it, its things under it.
+function weekMarkup(c, now) {
+  const title = '<div class="g-title" data-view="week">Next 7 days</div>';
+  if (!c.events.length) return `${title}<div class="g-empty">Nothing in the next 7 days</div>`;
+  let day = '', rows = 0;
+  const parts = [];
+  for (const event of c.events) {
+    if (rows >= 9) break;
+    const name = new Date(event.start).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'short' });
+    if (name !== day) { day = name; parts.push(`<div class="g-split">${esc(name)}</div>`); }
+    const time = event.allDay ? 'All day' : new Date(event.start).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' });
+    parts.push(`<div class="g-event"><span class="g-when">${esc(time)}</span><span class="g-what">${esc(event.title)}</span></div>`); rows++;
+  }
+  return `${title}<div class="g-events g-week">${parts.join('')}</div>`;
+}
+// This month as a grid, a dot under each day with something on it, today ringed; the next thing under the grid.
+function monthMarkup(c, now) {
+  const first = new Date(c.from || new Date(now.getFullYear(), now.getMonth(), 1)), month = first.getMonth();
+  const monday = !/^en-US|^ja|^zh/.test(locale());
+  const lead = (first.getDay() + (monday ? 6 : 0)) % 7;
+  const busy = new Set(c.events.flatMap((event) => {
+    const days = [], d = new Date(event.start); d.setHours(0, 0, 0, 0);
+    for (let n = 0; n < 31 && d.getTime() < Math.max(event.end, event.start + 1); n++, d.setDate(d.getDate() + 1)) if (d.getMonth() === month) days.push(d.getDate());
+    return days;
+  }));
+  const names = Array.from({ length: 7 }, (_, i) => new Date(2026, 1, (monday ? 2 : 1) + i).toLocaleDateString(locale(), { weekday: 'narrow' }));
+  const cells = [...names.map((n) => `<b>${esc(n)}</b>`), ...Array(lead).fill('<span></span>')];
+  for (let d = 1; new Date(first.getFullYear(), month, d).getMonth() === month; d++) {
+    const today = now.getMonth() === month && now.getFullYear() === first.getFullYear() && now.getDate() === d;
+    cells.push(`<span class="${today ? 'today' : ''}${busy.has(d) ? ' busy' : ''}">${d}</span>`);
+  }
+  const next = c.events.find((event) => event.end > now.getTime());
+  const when = next && (next.allDay ? new Date(next.start).toLocaleDateString(locale(), { weekday: 'short', day: 'numeric' })
+    : new Date(next.start).toLocaleString(locale(), { weekday: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
+  return `<div class="g-title" data-view="month">${esc(first.toLocaleDateString(locale(), { month: 'long', year: 'numeric' }))}</div><div class="g-month">${cells.join('')}</div>`
+    + (next ? `<div class="g-next"><span class="g-when">${esc(when)}</span> <span class="g-what">${esc(next.title)}</span></div>` : '');
 }
 
 export function homeMarkup(h) {
@@ -119,20 +169,24 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
     show();
     loop = setInterval(() => { at = (at + 1) % layers.length; show(); }, FRAME_MS);
   }
-  async function open(which) {
+  let list = '', view = 'day';
+  async function open(which, options = {}) {
     if (!ORDER.includes(which)) return;
+    if (which === 'todo') list = options.list ?? list;
+    if (which === 'calendar') view = options.view || (kind === 'calendar' ? view : 'day');
     clearInterval(loop);
     kind = which; opened = performance.now(); touch(); onChange(true);
     element.hidden = false; element.dataset.kind = which;
     element.innerHTML = '<div class="g-loading">…</div>';
     const asked = kind;
     let data;
-    try { data = await fetchJson(`glance/${which}`); } catch (error) { data = { error: error.message }; }
+    try { data = await fetchJson(which === 'todo' && list ? `glance/todo?list=${encodeURIComponent(list)}` : which === 'calendar' && view !== 'day' ? `glance/calendar?view=${view}` : `glance/${which}`); } catch (error) { data = { error: error.message }; }
     if (kind !== asked) return;
-    if (data.error) { element.innerHTML = `<div class="g-title">${esc({ weather: 'Weather', radar: 'Rain map', calendar: 'Calendar', home: 'Home' }[which])}</div><div class="g-empty">${esc(data.error)}</div>`; return; }
+    if (data.error) { element.innerHTML = `<div class="g-title">${esc({ weather: 'Weather', radar: 'Rain map', calendar: 'Calendar', home: 'Home', todo: 'Lists' }[which])}</div><div class="g-empty">${esc(data.error)}</div>`; return; }
     if (which === 'weather') element.innerHTML = weatherMarkup(data);
     else if (which === 'radar') radar(data);
     else if (which === 'calendar') element.innerHTML = calendarMarkup(data);
+    else if (which === 'todo') { list = data.list; element.innerHTML = todoMarkup(data); }
     else element.innerHTML = homeMarkup(data);
     log(`Glance · ${which}`);
   }
@@ -140,6 +194,19 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
   element.addEventListener('click', async (event) => {
     touch();
     if (performance.now() - swiped < 400) return;
+    // A tap on the calendar's title moves through its views: today and tomorrow, the week, the month.
+    if (kind === 'calendar' && event.target.closest?.('.g-title')) {
+      event.stopPropagation();
+      void open('calendar', { view: { day: 'week', week: 'month', month: 'day' }[view] });
+      return;
+    }
+    const thing = event.target.closest?.('.g-todo');
+    if (thing) {
+      event.stopPropagation(); thing.classList.toggle('done');
+      const done = await post('glance/todo', { list, text: thing.dataset.text }).catch((error) => ({ error: error.message }));
+      if (done.error) { thing.classList.toggle('done'); log(`Lists · ${done.error}`); }
+      return;
+    }
     const tile = event.target.closest?.('.g-tile');
     if (!tile) { if (performance.now() - opened > 400) close(); return; }
     event.stopPropagation();

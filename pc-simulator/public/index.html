@@ -75,6 +75,9 @@
         <div id="monitor-mark" class="monitor-mark" role="status" hidden>Listening from a phone</div>
         <!-- Glance screens (glance.mjs): weather, rain map, calendar, home. -->
         <div id="glance" class="glance" role="region" aria-label="Glance" hidden></div>
+        <!-- The photo frame (photos.mjs): photos with the time, when idle. -->
+        <div id="photo-frame" class="photo-frame" aria-hidden="true" hidden></div>
+        <div id="video-screen" class="video-screen" hidden></div>
         <div id="bedtime-cover" class="bedtime-cover" aria-hidden="true"></div>
         <div id="sunrise" class="sunrise" aria-hidden="true" hidden></div>
         <div id="ring" class="ring" role="alertdialog" aria-label="Alarm" hidden><p class="ring-time"></p><p class="ring-label"></p><div class="ring-buttons"><button type="button" class="ring-snooze">Snooze</button><button type="button" class="ring-stop">Stop</button></div></div>
@@ -223,9 +226,38 @@
               <label><input type="radio" name="weather-units" value="c"><span>°C</span></label>
               <label><input type="radio" name="weather-units" value="f"><span>°F</span></label>
             </div>
-            <p class="span-2 field-note">Swipe sideways on the face for the weather, the rain map, your calendar and your home (the last two from Home Assistant). Or say “show the weather”, “show the rain map”, “what’s on my calendar”, “show my lights”.</p>
+            <label class="span-2">Calendar links (iCal), one per line<textarea id="calendar-links" rows="2" maxlength="2400" spellcheck="false" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"></textarea></label>
+            <p class="span-2 field-note">Google: Settings, your calendar, “Secret address in iCal format”. Apple: share the calendar as a public calendar. Outlook: Publish a calendar, ICS. These work without Home Assistant; Home Assistant’s calendars are shown too.</p>
+            <p class="span-2 field-note">Swipe sideways on the face for the weather, the rain map, your calendar, your lists and your home. Or say “show the weather”, “show the rain map”, “what’s on my calendar this week”, “what’s on my shopping list”, “show my lights”. Tap the calendar’s title for the week and the month.</p>
             <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
             <p id="weather-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
+        <section class="setting" aria-labelledby="look-title">
+          <h3 id="look-title">Look</h3>
+          <form id="look-form" class="form-grid">
+            <label>Eye colour<select id="look-theme"></select></label>
+            <label>Font for the clock and screens<select id="look-font"></select></label>
+            <p class="span-2 field-note">Or say “make your eyes pink”, “change your theme to violet”, “change your eyes back”.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="look-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
+        <section class="setting" aria-labelledby="photos-title">
+          <h3 id="photos-title">Photo frame</h3>
+          <form id="photos-form" class="form-grid">
+            <label class="check span-2"><input id="photos-on" type="checkbox"> Show photos when the Spot sits idle</label>
+            <label>After this many idle minutes<input id="photos-after" type="number" min="1" max="120" step="1"></label>
+            <label>Seconds for each photo<input id="photos-every" type="number" min="5" max="600" step="1"></label>
+            <label class="check span-2"><input id="photos-clock" type="checkbox"> The time and date over the photos</label>
+            <label class="span-2">Add photos from this device<input id="photos-add" type="file" accept="image/*" multiple></label>
+            <p class="span-2 field-note"><span id="photos-count">No photos yet.</span> Each is made 720 pixels across here first, then kept on the Spot only. <button id="photos-clear" class="text-button" type="button">Remove all</button></p>
+            <label>Immich address<input id="immich-url" type="url" maxlength="200" placeholder="http://192.168.1.20:2283" spellcheck="false"></label>
+            <label>Immich API key<input id="immich-key" type="password" maxlength="200" autocomplete="off"></label>
+            <label class="span-2">Immich album id<input id="immich-album" maxlength="64" placeholder="the code at the end of the album's address" spellcheck="false"></label>
+            <p class="span-2 field-note">Say “show my photos” or “stop the photos”. A tap brings the eyes back.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="photos-result" class="span-2 field-note" role="status"></p>
           </form>
         </section>
 
@@ -350,7 +382,7 @@
           <label id="tts-url-row">Speech base URL<input id="tts-url" type="url" placeholder="http://localhost:8880/v1"></label>
           <label id="tts-voice-row">Voice or voice ID<input id="tts-voice" placeholder="Provider default"></label>
           </div></details>
-          <label>Language it hears and answers in<input id="language" maxlength="22" placeholder="en" list="language-codes" spellcheck="false"></label>
+          <label>Language it hears and answers in (the Spot’s screens follow it: 12 languages)<input id="language" maxlength="22" placeholder="en" list="language-codes" spellcheck="false"></label>
           <datalist id="language-codes"><option value="en">English</option><option value="de">German</option><option value="fr">French</option><option value="es">Spanish</option><option value="it">Italian</option><option value="nl">Dutch</option><option value="pt">Portuguese</option><option value="pl">Polish</option><option value="sv">Swedish</option><option value="da">Danish</option><option value="no">Norwegian</option><option value="fi">Finnish</option><option value="cs">Czech</option><option value="tr">Turkish</option><option value="uk">Ukrainian</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh">Chinese</option><option value="hi">Hindi</option></datalist>
           <label class="span-2">Personality<textarea id="personality" rows="3" maxlength="4000"></textarea></label>
           <label>Wake phrase (the Spot hears “hey computer” or “computer”; empty turns it off)<input id="wake-phrase" maxlength="90" placeholder="hey computer"></label>
@@ -366,6 +398,8 @@
           <label class="check"><input id="pop-gate" type="checkbox"> Filter unmute pops</label>
           <fieldset class="span-2 sounds">
             <legend>Your own sounds</legend>
+            <label class="sound-pack">Built-in sounds<select id="sound-pack"></select></label>
+            <label class="sound-pack">Voice loudness, next to music and sounds (%)<input id="voice-level" type="number" min="20" max="100" step="5"></label>
             <div class="sound-row" data-kind="alarm"><span>Alarms</span><input type="file" accept="audio/*" aria-label="Your own alarm sound"><button type="button" class="text-button" hidden>Use the built-in tone</button>
               <select aria-label="How loud alarms ring"><option value="0">At the speaker's volume</option><option value="30">30%</option><option value="50">50%</option><option value="70">70%</option><option value="100">100%</option></select></div>
             <div class="sound-row" data-kind="timer"><span>Timers</span><input type="file" accept="audio/*" aria-label="Your own timer sound"><button type="button" class="text-button" hidden>Use the alarm's sound</button>

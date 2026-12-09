@@ -7,6 +7,7 @@
 //   moon   tonight's moon in its real phase, the time under it
 //   hands  a round clock face with hands, the shape of the screen
 
+import { locale } from './i18n.mjs';
 export const STYLES = ['eyes', 'red', 'moon', 'hands'];
 const SYNODIC = 29.530588853, NEW_MOON = Date.UTC(2000, 0, 6, 18, 14);
 
@@ -36,8 +37,8 @@ export function levels(step) {
   return { backlight: +(.04 + Math.pow(part, 1.6) * .51).toFixed(3), glow: +(.4 + .6 * part).toFixed(2) };
 }
 
-const time = (date) => date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
-const meridiem = (date) => (/([AP]M)$/i.exec(date.toLocaleTimeString([], { hour: 'numeric' })) || [])[1] || '';
+const time = (date) => date.toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' }).replace(/\s?[AP]M$/i, '');
+const meridiem = (date) => (/([AP]M)$/i.exec(date.toLocaleTimeString(locale(), { hour: 'numeric' })) || [])[1] || '';
 
 export function createNightClock({ element, nextAlarm = () => null }) {
   let style = '', last = '';

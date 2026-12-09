@@ -1,4 +1,5 @@
 import { motionAt, offsetAt, speechMarks } from './speech-motion.mjs';
+import { SOUND_PACKS } from './sound-packs.mjs';
 
 export const base64 = (bytes) => {
   let binary = '';
@@ -15,7 +16,7 @@ export const rms = (buffer) => {
 export class AudioIO {
   constructor(onChunk, onPlaying, onError, onMotion = () => {}) {
     this.onChunk = onChunk; this.onPlaying = onPlaying; this.onError = onError; this.onMotion = onMotion;
-    this.volume = .75; this.epoch = 0; this.next = 0; this.playedFrom = 0; this.queue = Promise.resolve();
+    this.volume = .75; this.voice = 1; this.epoch = 0; this.next = 0; this.playedFrom = 0; this.queue = Promise.resolve();
     this.sources = new Set(); this.pending = 0; this.speaker = ''; this.microphone = '';
   }
 
@@ -73,8 +74,36 @@ export class AudioIO {
   }
   // Before an announcement (Home Assistant's Announce): your own sound, else the wake chime.
   async announceSound() { if (!this.playOwn('announce')) await this.chime(); }
-  // When it stops listening: your own sound only (there is no built-in one).
-  done() { this.playOwn('done'); }
+  // When it stops listening: your own sound, else the pack's (the jaxels pack has none).
+  done() { if (!this.playOwn('done')) void this.notes('done'); }
+  // The microphone button: the pack's two notes, lower for muted.
+  muteSound(on) { void this.notes(on ? 'mute' : 'unmute'); }
+
+  // A pack's sound (sound-packs.mjs): true when the pack has one for this kind (even an empty, quiet one).
+  async notes(kind) {
+    const list = (SOUND_PACKS[this.pack] || SOUND_PACKS.jaxels)[kind];
+    if (!list) return false;
+    if (!list.length) return true;
+    await this.init();
+    const context = this.context, at = context.currentTime + .012, out = context.createGain();
+    out.connect(this.gain);
+    let left = 0;
+    const finish = () => { if (--left === 0) { out.disconnect(); this.idleSoon(); } };
+    for (const [frequency, delay, length, wave, level] of list) {
+      const start = at + delay;
+      for (const [ratio, part, fade] of wave === 'bell' ? [[1, 1, 1], [2.76, .38, .45], [5.4, .16, .25]] : [[1, 1, 1]]) {
+        const tone = context.createOscillator(), gain = context.createGain();
+        tone.type = wave === 'bell' ? 'sine' : wave; tone.frequency.setValueAtTime(frequency * ratio, start);
+        gain.gain.setValueAtTime(0, start);
+        gain.gain.linearRampToValueAtTime(level * part, start + .006);
+        gain.gain.exponentialRampToValueAtTime(.0008, start + length * fade);
+        tone.connect(gain).connect(out); left++;
+        tone.onended = () => { tone.disconnect(); gain.disconnect(); finish(); };
+        tone.start(start); tone.stop(start + length * fade + .02);
+      }
+    }
+    return true;
+  }
 
   // The volume boop: one short, soft, round tone at the new level, so you hear how loud jaxels now is.
   // Two sines an octave apart with a quick rise and a gentle fall; synthesized here, no sound file.
@@ -83,6 +112,7 @@ export class AudioIO {
     if (now - (this.lastBoop || 0) < 110) return;
     this.lastBoop = now;
     if (this.playOwn('volume', .6)) return;
+    if (await this.notes('volume')) return;
     await this.init();
     const context = this.context, at = context.currentTime + .012, out = context.createGain();
     out.gain.setValueAtTime(0, at);
@@ -103,6 +133,7 @@ export class AudioIO {
   // Synthesized here like the boop; about a quarter of a second.
   async chime() {
     if (this.playOwn('wake')) return;
+    if (await this.notes('wake')) return;
     await this.init();
     const context = this.context, at = context.currentTime + .012, out = context.createGain();
     out.connect(this.gain);
@@ -158,8 +189,10 @@ export class AudioIO {
   setVolume(value) {
     this.volume = value;
     if (this.gain) this.gain.gain.setTargetAtTime(value, this.context.currentTime, .03);
-    if (this.player) this.player.volume = value;
+    if (this.player) this.player.volume = value * this.voice;
   }
+  // The voice's own loudness (settings voiceLevel, 20–100 %), under the speaker's volume: music and sounds keep theirs.
+  setVoice(percent) { this.voice = Math.min(1, Math.max(.2, (Number(percent) || 100) / 100)); if (this.player) this.player.volume = this.volume * this.voice; }
 
   heardMs() {
     return this.playedFrom && this.context ? Math.max(0, Math.min(this.next, this.context.currentTime) - this.playedFrom) * 1000 : 0;
@@ -248,7 +281,7 @@ export class AudioIO {
   playBlob(blob, text = '', progress = () => {}) {
     return new Promise(async (resolve, reject) => {
       const url = URL.createObjectURL(blob), player = new Audio(url);
-      this.player = player; player.volume = this.volume;
+      this.player = player; player.volume = this.volume * this.voice;
       const marks = speechMarks(text);
       if (marks.duration) player.onplaying = () => {
         if (this.player !== player) return;
@@ -280,7 +313,7 @@ export class AudioIO {
     return new Promise((resolve, reject) => {
       if (!window.speechSynthesis || !text) { resolve(); return; }
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.volume = this.volume;
+      utterance.volume = this.volume * this.voice;
       // The reply language (settings; app.mjs sets audio.language): a voice for it when there is one.
       const lang = typeof this.language === 'function' ? this.language() : '';
       if (lang) utterance.lang = lang;

@@ -420,7 +420,7 @@ html.spot .mic-screen { inset: 0; width: 100%; height: 100%; }
 .bezel iframe { transition: transform .7s cubic-bezier(.3, .8, .3, 1); transform-origin: 50% 50%; }
 .bezel.screen-on iframe { transform: translateY(-33%) scale(.46); }
 .screen-card { position: absolute; inset: 9px; border-radius: 50%; overflow: hidden; z-index: 4; pointer-events: none; opacity: 0;
-  transition: opacity .45s ease; color: #e8f9ff; font-family: system-ui, sans-serif; display: flex; flex-direction: column;
+  transition: opacity .45s ease; color: #e8f9ff; font-family: var(--screen-font, system-ui), sans-serif; display: flex; flex-direction: column;
   align-items: center; justify-content: flex-start; padding: 34% 15% 0; box-sizing: border-box; text-align: center; }
 html.spot .screen-card { inset: 0; }
 .screen-card.on { opacity: 1; }
@@ -448,7 +448,7 @@ html.spot .screen-card { inset: 0; }
    light the room; the Spot's own backlight is at its lowest then too. */
 .night-clock { position: absolute; inset: 0; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
   border-radius: 50%; background: #000; color: #b7462f; font-size: 96px; font-weight: 300; letter-spacing: -.02em; pointer-events: none;
-  z-index: 6; font-variant-numeric: tabular-nums; font-family: system-ui, sans-serif; --glow: 1; }
+  z-index: 6; font-variant-numeric: tabular-nums; font-family: var(--screen-font, system-ui), sans-serif; --glow: 1; }
 .night-clock[hidden] { display: none; }
 .night-clock > * { opacity: var(--glow); }
 html:not(.spot) .night-clock { font-size: 72px; }
@@ -479,12 +479,12 @@ html.bedtime-dark .bedtime-cover { display: block; }
 
 /* An alarm or timer ringing (public/ring.mjs): the time, its name, Snooze and Stop, filling the round screen. */
 .ring { position: absolute; inset: 0; z-index: 30; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  background: radial-gradient(circle at 50% 40%, #3a1d0e 0%, #120805 70%); color: #ffe7cf; font-family: system-ui, sans-serif; text-align: center; }
+  background: radial-gradient(circle at 50% 40%, #3a1d0e 0%, #120805 70%); color: #ffe7cf; font-family: var(--screen-font, system-ui), sans-serif; text-align: center; }
 .ring[hidden] { display: none; }
 .ring-time { margin: 0; font-size: 92px; font-weight: 300; letter-spacing: -.02em; font-variant-numeric: tabular-nums; animation: ring-pulse 1.7s ease-in-out infinite; }
 .ring-label { margin: 4px 0 26px; font-size: 26px; color: #f3b98c; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ring-buttons { display: flex; gap: 18px; }
-.ring-buttons button { min-width: 132px; height: 64px; border: 0; border-radius: 32px; font: 600 24px system-ui, sans-serif; color: #2a1206; background: #ffb36b; }
+.ring-buttons button { min-width: 132px; height: 64px; border: 0; border-radius: 32px; font: 600 24px var(--screen-font, system-ui), sans-serif; color: #2a1206; background: #ffb36b; }
 .ring-buttons .ring-snooze { background: #5b3420; color: #ffe7cf; }
 .ring-buttons button[hidden] { display: none; }
 @keyframes ring-pulse { 50% { opacity: .55; } }
@@ -496,7 +496,7 @@ html.bedtime-dark .bedtime-cover { display: block; }
 
 /* Glance screens (glance.mjs): over the face, under alarms and the night clock. */
 .glance { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 5; background: #05080b; color: #e6f2f7;
-  font-family: system-ui, sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; touch-action: none; }
+  font-family: var(--screen-font, system-ui), sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; touch-action: none; }
 html:not(.spot) .glance { inset: 9px; }
 .glance[hidden] { display: none; }
 .glance .g-loading { font-size: 48px; color: #5e7f8c; }
@@ -538,7 +538,7 @@ html:not(.spot) .glance { inset: 9px; }
 .glance[data-kind="home"] { justify-content: flex-start; padding-top: 58px; }
 .glance .g-tiles { width: 76%; max-height: 330px; overflow-y: auto; display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; scrollbar-width: none; }
 .glance .g-area { flex-basis: 100%; text-align: center; font-size: 13px; color: #6c8996; text-transform: uppercase; letter-spacing: .08em; margin-top: 4px; }
-.glance .g-tile { width: 104px; height: 74px; border-radius: 22px; border: 0; background: #14232b; color: #b8ccd5; font: 15px system-ui, sans-serif;
+.glance .g-tile { width: 104px; height: 74px; border-radius: 22px; border: 0; background: #14232b; color: #b8ccd5; font: 15px var(--screen-font, system-ui), sans-serif;
   display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3px; padding: 4px 8px; transition: background .2s; }
 .glance .g-tile.on { background: #5a3d12; color: #ffe1a8; }
 .glance .g-tile.busy { opacity: .6; }
@@ -559,3 +559,53 @@ html:not(.spot) .glance { inset: 9px; }
   background: rgba(30, 30, 34, .82); color: #ffb4a8; font-size: 15px; pointer-events: none; }
 .monitor-mark::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 50%; background: #ff5a4a; vertical-align: 1px; }
 #monitor-level { width: 120px; height: 10px; align-self: center; }
+/* Lists (glance todo): things to tap off. */
+.glance .g-todos { width: 68%; max-height: 62%; overflow: hidden; display: flex; flex-direction: column; gap: 2px; }
+.glance .g-todo { display: flex; align-items: center; gap: 14px; padding: 7px 4px; border: 0; border-bottom: 1px solid #132028; background: none; color: inherit; text-align: left; font: inherit; }
+.glance .g-todo i { flex: 0 0 22px; height: 22px; border-radius: 50%; border: 2px solid #5f8090; }
+.glance .g-todo.done i { background: #3f8f6a; border-color: #3f8f6a; }
+.glance .g-todo.done .g-what { color: #5f7580; text-decoration: line-through; }
+/* Calendar: the week and the month. */
+.glance .g-week .g-split { margin-left: 0; margin-top: 6px; }
+.glance .g-week .g-event { padding: 3px 0; }
+.glance .g-week .g-what { font-size: 17px; }
+.glance .g-month { display: grid; grid-template-columns: repeat(7, 38px); gap: 3px 4px; justify-items: center; font-size: 16px; color: #b7cbd4; font-variant-numeric: tabular-nums; }
+.glance .g-month b { font-size: 12px; color: #5f8090; font-weight: 500; }
+.glance .g-month span { position: relative; width: 32px; height: 30px; line-height: 30px; text-align: center; border-radius: 50%; }
+.glance .g-month span.today { box-shadow: inset 0 0 0 2px #ffd27a; color: #ffd27a; }
+.glance .g-month span.busy::after { content: ''; position: absolute; left: 50%; bottom: 1px; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: #3d9bff; }
+.glance .g-next { margin-top: 10px; max-width: 64%; font-size: 15px; color: #cfe0e7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.glance .g-next .g-when { font-size: 15px; }
+/* A weather warning across the top of the weather screen, in its warning colour. */
+.glance .g-alert { margin-top: 6px; max-width: 280px; padding: 5px 14px; border-radius: 16px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1b1200; background: #ffd23f; }
+.glance .g-alert.orange { background: #ff9a2e; }
+.glance .g-alert.red { background: #e8453c; color: #fff; }
+/* The photo frame (photos.mjs): photos fading into each other, the time over them. */
+.photo-frame { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 4; background: #000; opacity: 0; transition: opacity 1.4s ease; }
+html:not(.spot) .photo-frame { inset: 9px; }
+.photo-frame.on { opacity: 1; }
+.photo-frame[hidden] { display: none; }
+.photo-frame img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity 1.4s ease; }
+.photo-frame img.shown { opacity: 1; }
+.photo-frame .photo-clock { position: absolute; left: 0; right: 0; bottom: 64px; text-align: center; color: #fff; text-shadow: 0 1px 3px #000a, 0 0 18px #0008; font-family: var(--screen-font, system-ui), sans-serif; }
+.photo-frame .photo-time { font-size: 64px; font-weight: 300; letter-spacing: -.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.photo-frame .photo-date { font-size: 18px; margin-top: 4px; opacity: .9; }
+
+/* Lato and Rubik from the Spot's /product/fonts (server.mjs /api/fonts), or the PC's own copy. */
+@font-face { font-family: jaxels-lato; font-weight: 400; font-display: swap; src: local('Lato Regular'), local('Lato-Regular'), url('/api/fonts/Lato-Regular.ttf') format('truetype'); }
+@font-face { font-family: jaxels-lato; font-weight: 500; font-display: swap; src: local('Lato Medium'), local('Lato-Medium'), url('/api/fonts/Lato-Medium.ttf') format('truetype'); }
+@font-face { font-family: jaxels-lato; font-weight: 700; font-display: swap; src: local('Lato Bold'), local('Lato-Bold'), url('/api/fonts/Lato-Bold.ttf') format('truetype'); }
+@font-face { font-family: jaxels-rubik; font-weight: 400; font-display: swap; src: local('Rubik Regular'), local('Rubik-Regular'), url('/api/fonts/Rubik-Regular.ttf') format('truetype'); }
+@font-face { font-family: jaxels-rubik; font-weight: 500; font-display: swap; src: local('Rubik Medium'), local('Rubik-Medium'), url('/api/fonts/Rubik-Medium.ttf') format('truetype'); }
+@font-face { font-family: jaxels-rubik; font-weight: 700; font-display: swap; src: local('Rubik Bold'), local('Rubik-Bold'), url('/api/fonts/Rubik-Bold.ttf') format('truetype'); }
+
+/* Video cast to the Spot (video.mjs): whole, on black, inside the round screen; title and time fade in on a tap. */
+.video-screen { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; z-index: 5; background: #000; opacity: 0; transition: opacity .45s ease; }
+html:not(.spot) .video-screen { inset: 9px; }
+.video-screen.on { opacity: 1; }
+.video-screen video { width: 100%; height: 100%; object-fit: contain; display: block; }
+.video-info { position: absolute; left: 0; right: 0; bottom: 70px; text-align: center; color: #fff; text-shadow: 0 1px 6px #000c; opacity: 0; transition: opacity .3s ease;
+  font-family: var(--screen-font, system-ui), sans-serif; pointer-events: none; }
+.video-info.on { opacity: 1; }
+.video-title { font-size: 21px; font-weight: 600; max-width: 300px; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.video-time { font-size: 16px; opacity: .8; font-variant-numeric: tabular-nums; margin-top: 4px; }

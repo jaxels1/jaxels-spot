@@ -12,6 +12,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -31,7 +32,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /**
  * Updates jaxels from GitHub releases, so the Spot never needs reflashing for new versions.
@@ -41,7 +46,11 @@ import java.util.Set;
  *  - its SHA-256 matches jaxels-spot.json,
  *  - it is signed with the same key as the installed launcher (Android also enforces this), and
  *  - it asks for no permission the installed launcher does not already have (a new privileged permission
- *    would need the flash zip's whitelist updated first).
+ *    would need the flash zip's whitelist updated first), and
+ *  - its brain, taken from the downloaded APK, starts and answers on 127.0.0.1:18199 with an empty data folder
+ *    (preflight). An update that fails this is never installed.
+ * It waits while music or speech plays. The APK it replaces is kept; if the new version's brain does not answer within
+ * 4 minutes of its first start (trial), that APK goes back on, and the version that failed is not tried again.
  */
 public final class Updater extends JobService {
     private static final int PERIODIC = 42, SOON = 43;
@@ -83,15 +92,178 @@ public final class Updater extends JobService {
         JSONObject meta = new JSONObject(new String(get(metaUrl), StandardCharsets.UTF_8));
         int latest = meta.getInt("versionCode");
         if (latest <= BuildInfo.VERSION_CODE) { record(context, "current", "Up to date.", meta.optString("versionName")); return; }
+        JSONObject held = read(new File(context.getFilesDir(), "held-back.json"));
+        if (held != null && held.optInt("code") == latest) { record(context, "current", meta.optString("versionName") + " is held back: it did not start on this Spot. Waiting for a newer one.", meta.optString("versionName")); return; }
         String apkUrl = asset(assets, meta.optString("apk", "jaxels-spot.apk"));
         if (apkUrl == null) throw new IOException("release is missing " + meta.optString("apk"));
         record(context, "downloading", "Downloading " + meta.optString("versionName") + ".", meta.optString("versionName"));
         File apk = new File(context.getCacheDir(), "update.apk");
         String digest = download(apkUrl, apk);
         if (!digest.equalsIgnoreCase(meta.getString("sha256"))) throw new IOException("the download did not match its checksum");
-        verify(context, apk, latest);
-        install(context, apk);
-        record(context, "installing", "Installing " + meta.optString("versionName") + ".", meta.optString("versionName"));
+        apply(context, apk, latest, meta.optString("versionName"));
+    }
+
+    /** Verified, tested, then installed when nothing plays; the current APK is kept for going back. */
+    static void apply(Context context, File apk, int code, String name) throws Exception {
+        verify(context, apk, code);
+        record(context, "testing", "Testing " + name + " before installing it.", name);
+        preflight(context, apk, name);
+        android.media.AudioManager audio = context.getSystemService(android.media.AudioManager.class);
+        if (audio != null && audio.isMusicActive()) {
+            record(context, "waiting", name + " passed its test; it installs when nothing is playing.", name);
+            later(context, 10 * 60_000L);
+            return;
+        }
+        keepForGoingBack(context, code, name);
+        install(context, apk, false);
+        record(context, "installing", "Installing " + name + " (it passed its test).", name);
+    }
+
+    static final int PREFLIGHT_PORT = 18199;
+    /** Starts the update's own brain (assets/brain.zip of the APK) with an empty data folder, on 127.0.0.1 only. */
+    static void preflight(Context context, File apk, String name) throws Exception {
+        File root = new File(context.getCacheDir(), "preflight"), brain = new File(root, "brain"), data = new File(root, "data");
+        deleteTree(root);
+        if (!brain.mkdirs() || !data.mkdirs()) throw new IOException("no room to test " + name);
+        try (ZipFile zip = new ZipFile(apk)) {
+            ZipEntry inner = zip.getEntry("assets/brain.zip");
+            if (inner == null) throw new IOException(name + " has no brain");
+            String top = brain.getCanonicalPath() + File.separator;
+            try (ZipInputStream in = new ZipInputStream(zip.getInputStream(inner))) {
+                for (ZipEntry e; (e = in.getNextEntry()) != null; ) {
+                    File out = new File(brain, e.getName());
+                    if (!out.getCanonicalPath().startsWith(top)) throw new IOException(name + " has a bad path in its brain");
+                    if (e.isDirectory()) { //noinspection ResultOfMethodCallIgnored
+                        out.mkdirs(); continue; }
+                    //noinspection ResultOfMethodCallIgnored
+                    out.getParentFile().mkdirs();
+                    try (OutputStream o = new FileOutputStream(out)) { copy(in, o, null); }
+                }
+            }
+        }
+        String libs = new File(context.getApplicationInfo().nativeLibraryDir, "libjxnode.so").exists() ? context.getApplicationInfo().nativeLibraryDir : BrainService.SYSTEM_LIBS;
+        ProcessBuilder builder = new ProcessBuilder(libs + "/libjxnode.so", "--use-bundled-ca", new File(brain, "server.mjs").getPath());
+        Map<String, String> env = builder.environment();
+        env.put("HOME", root.getPath()); env.put("TMPDIR", root.getPath()); env.put("LD_LIBRARY_PATH", libs);
+        env.put("JAXELS_DATA_DIR", data.getPath()); env.put("JAXELS_HOST", "127.0.0.1"); env.put("JAXELS_PORT", String.valueOf(PREFLIGHT_PORT));
+        env.put("JAXELS_AIRPLAY_PORT", String.valueOf(PREFLIGHT_PORT - 1)); env.put("JAXELS_NO_SSDP", "1"); env.put("JAXELS_NO_MDNS", "1");
+        env.put("JAXELS_PREFLIGHT", "1"); env.put("JAXELS_DEVICE", "spot"); env.put("JAXELS_VERSION", name);
+        env.put("TZ", java.util.TimeZone.getDefault().getID()); env.put("SSL_CERT_DIR", "/system/etc/security/cacerts");
+        File log = new File(root, "brain.log");
+        builder.directory(brain).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.to(log));
+        long started = SystemClock.elapsedRealtime();
+        Process node = builder.start();
+        try {
+            while (SystemClock.elapsedRealtime() - started < 90_000) {
+                if (!node.isAlive()) throw new IOException(name + "'s brain stopped at once (exit " + node.exitValue() + "): " + lastLine(log));
+                if (answers(PREFLIGHT_PORT)) {
+                    long ms = SystemClock.elapsedRealtime() - started;
+                    SystemClock.sleep(5000); // and still up a moment later
+                    if (!node.isAlive() || !answers(PREFLIGHT_PORT)) throw new IOException(name + "'s brain stopped after starting: " + lastLine(log));
+                    Log.i(HomeActivity.TAG, "update " + name + " passed its test: brain answered in " + ms + " ms");
+                    return;
+                }
+                SystemClock.sleep(1500);
+            }
+            throw new IOException(name + "'s brain did not answer within 90 s: " + lastLine(log));
+        } finally {
+            node.destroy(); SystemClock.sleep(500); if (node.isAlive()) node.destroyForcibly();
+            deleteTree(root);
+        }
+    }
+
+    /** True when a brain on this port answers its page and its API (any answer below 500). */
+    static boolean answers(int port) {
+        for (String path : new String[] { "/", "/api/state" }) {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port + path).openConnection();
+                c.setConnectTimeout(2000); c.setReadTimeout(4000);
+                try { if (c.getResponseCode() >= 500) return false; } finally { c.disconnect(); }
+            } catch (IOException e) { return false; }
+        }
+        return true;
+    }
+
+    private static String lastLine(File log) {
+        try (InputStream in = new FileInputStream(log)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(); copy(in, out, null);
+            // The error itself, not Node's version line or the stack under it.
+            String[] lines = out.toString("UTF-8").trim().split("\n");
+            String last = lines[lines.length - 1];
+            for (int i = lines.length - 1; i >= 0; i--) if (lines[i].matches("^\\w*Error\\b.*")) { last = lines[i]; break; }
+            return last.length() > 160 ? last.substring(0, 160) : last;
+        } catch (Exception e) { return "no log"; }
+    }
+
+    private static void deleteTree(File file) {
+        File[] children = file.listFiles();
+        if (children != null) for (File child : children) deleteTree(child);
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+    }
+
+    // Going back: the APK being replaced is kept as files/previous.apk, and trial.json says which version is on trial.
+    private static void keepForGoingBack(Context context, int code, String name) throws Exception {
+        File previous = new File(context.getFilesDir(), "previous.apk");
+        try (InputStream in = new FileInputStream(context.getApplicationInfo().sourceDir); OutputStream out = new FileOutputStream(previous)) { copy(in, out, null); }
+        JSONObject trial = new JSONObject().put("to", code).put("toName", name).put("from", BuildInfo.VERSION_CODE).put("fromName", BuildInfo.VERSION_NAME);
+        write(new File(context.getFilesDir(), "trial.json"), trial);
+    }
+
+    /** At each start: a version on trial must answer within 4 minutes, or the one before it goes back on. */
+    private static boolean onTrial;
+    static synchronized void trial(Context context) {
+        if (onTrial) return;
+        File file = new File(context.getFilesDir(), "trial.json");
+        JSONObject trial = read(file);
+        if (trial == null) return;
+        if (trial.optInt("to") != BuildInfo.VERSION_CODE) {
+            // This is the version it came from: it went back (or the install never happened).
+            if (trial.optBoolean("wentBack") && trial.optInt("from") == BuildInfo.VERSION_CODE)
+                record(context, "error", trial.optString("toName") + " did not start on this Spot, so it went back to " + BuildInfo.VERSION_NAME + ". It will not be tried again.", trial.optString("toName"));
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
+            return;
+        }
+        onTrial = true;
+        new Thread(() -> {
+            long started = SystemClock.elapsedRealtime();
+            while (SystemClock.elapsedRealtime() - started < 240_000) {
+                if (answers(BrainService.PORT)) {
+                    SystemClock.sleep(20_000);
+                    if (answers(BrainService.PORT)) {
+                        //noinspection ResultOfMethodCallIgnored
+                        file.delete();
+                        //noinspection ResultOfMethodCallIgnored
+                        new File(context.getFilesDir(), "previous.apk").delete();
+                        record(context, "current", "Updated to " + BuildInfo.VERSION_NAME + "; it passed its test and its first start.", BuildInfo.VERSION_NAME);
+                        Log.i(HomeActivity.TAG, "trial passed: " + BuildInfo.VERSION_NAME + " answered");
+                        return;
+                    }
+                }
+                SystemClock.sleep(5000);
+            }
+            Log.w(HomeActivity.TAG, "trial failed: " + BuildInfo.VERSION_NAME + " did not answer in 4 minutes; going back to " + trial.optString("fromName"));
+            try {
+                trial.put("wentBack", true);
+                write(file, trial);
+                write(new File(context.getFilesDir(), "held-back.json"), new JSONObject().put("code", BuildInfo.VERSION_CODE).put("name", BuildInfo.VERSION_NAME));
+                install(context, new File(context.getFilesDir(), "previous.apk"), true);
+            } catch (Exception e) {
+                Log.e(HomeActivity.TAG, "going back failed", e);
+                record(context, "error", BuildInfo.VERSION_NAME + " did not start, and going back failed: " + e.getMessage(), null);
+            }
+        }, "jaxels-trial").start();
+    }
+
+    private static JSONObject read(File file) {
+        try (InputStream in = new FileInputStream(file)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(); copy(in, out, null);
+            return new JSONObject(out.toString("UTF-8"));
+        } catch (Exception e) { return null; }
+    }
+    private static void write(File file, JSONObject value) throws IOException {
+        try (OutputStream out = new FileOutputStream(file)) { out.write(value.toString().getBytes(StandardCharsets.UTF_8)); }
     }
 
     private static void verify(Context context, File apk, int versionCode) throws Exception {
@@ -111,10 +283,19 @@ public final class Updater extends JobService {
             if (!allowed.contains(p)) throw new IOException("asks for a new permission (" + p + "); reflash the jaxels zip for this version");
     }
 
-    private static void install(Context context, File apk) throws IOException {
+    private static void install(Context context, File apk, boolean goingBack) throws IOException {
         PackageInstaller installer = context.getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(context.getPackageName());
+        // Going back installs a lower version code: Android allows it on a debuggable build (the Spot's LineageOS is
+        // userdebug) when the installer asks; the call is a system API, so it is reached by reflection.
+        if (goingBack) {
+            try { PackageInstaller.SessionParams.class.getMethod("setRequestDowngrade", boolean.class).invoke(params, true); }
+            catch (ReflectiveOperationException e) {
+                try { java.lang.reflect.Field flags = PackageInstaller.SessionParams.class.getField("installFlags"); flags.setInt(params, flags.getInt(params) | 0x80); }
+                catch (ReflectiveOperationException again) { throw new IOException("this Android does not let jaxels go back a version"); }
+            }
+        }
         int id = installer.createSession(params);
         try (PackageInstaller.Session session = installer.openSession(id)) {
             try (InputStream in = new FileInputStream(apk); OutputStream out = session.openWrite("jaxels-spot.apk", 0, apk.length())) {
@@ -150,6 +331,7 @@ public final class Updater extends JobService {
         finally { c.disconnect(); }
     }
 
+    static String downloadTo(String url, File target) throws Exception { return download(url, target); }
     private static String download(String url, File target) throws Exception {
         MessageDigest sha = MessageDigest.getInstance("SHA-256");
         HttpURLConnection c = open(url);

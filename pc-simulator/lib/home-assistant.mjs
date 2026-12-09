@@ -25,6 +25,8 @@ export function homeUrl(typed) {
 
 export const homeReady = (home) => Boolean(home?.url && home?.key);
 
+/** A Home Assistant REST call (its address and token from settings home), for the other modules too. */
+export async function homeCall(home, path, options = {}) { return call(home, path, options); }
 async function call(home, path, { method = 'GET', body, signal, raw = false } = {}) {
   const response = await fetch(endpoint(home.url, path), {
     method, redirect: 'error',

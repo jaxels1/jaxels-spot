@@ -3,13 +3,16 @@
 //   weather   now, the next 12 hours around the edge of the round screen at their clock positions, and 5 days
 //             (Open-Meteo; the place is settings weather.place, else Home Assistant's home location)
 //   radar     the rain map around home: the last hour of rain radar (RainViewer) over a dark map (CARTO, OpenStreetMap)
-//   calendar  today and tomorrow from every Home Assistant calendar
+//   calendar  today and tomorrow, the week or the month, from Home Assistant's calendars and calendar links (lib/ical.mjs)
 //   home      Home Assistant's lights, switches, fans, locks, covers, scenes and thermostats as tiles to tap, by area
 // Map and radar pictures come through this server (/api/glance/tile/...), kept a while in memory, so the page needs no
 // internet of its own (the Spot may reach it through the PC relay).
 import { homeReady } from './home-assistant.mjs';
 import { bearer, endpoint } from './providers.mjs';
 import { plain } from './quick.mjs';
+import { icalEvents } from './ical.mjs';
+import { languageCode } from './language.mjs';
+import { alertWords, weatherAlerts } from './weather-alerts.mjs';
 
 const TIMEOUT_MS = 8000;
 const json = async (url, init = {}) => {
@@ -23,7 +26,7 @@ const ha = (home, path, init = {}) => json(endpoint(home.url, path), { ...init, 
 const ASKS = [
   ['radar', /^(?:show (?:me )?)?(?:the )?(?:rain|weather|radar) (?:map|radar)(?: please)?$|^show (?:me )?(?:the )?radar$|^where(?:'s| is) (?:the |it )?raining$/],
   ['weather', /^(?:show (?:me )?)?(?:the )?(?:weather|forecast)(?: (?:today|now|for today|this week|for the week|outside))?$|^what(?:'s| is) the (?:weather|forecast)(?: like)?(?: (?:today|now|outside|this week|tomorrow))?$|^how(?:'s| is) the weather(?: (?:today|now|outside))?$|^what(?:'s| is) it like outside$|^(?:do i need|should i (?:take|bring)) an umbrella(?: today)?$/],
-  ['calendar', /^(?:show (?:me )?|open )?(?:my |the )?(?:calendar|agenda|schedule)(?: (?:today|for today|tomorrow))?$|^what(?:'s| is) (?:on )?(?:my |the )?(?:calendar|agenda|schedule)(?: (?:today|for today|tomorrow))?$|^what do i have (?:on )?(?:today|tomorrow|this afternoon|this evening)$|^what(?:'s| is) next on my (?:calendar|schedule)$/],
+  ['calendar', /^(?:show (?:me )?|open )?(?:my |the )?(?:calendar|agenda|schedule)(?: (?:today|for today|tomorrow|(?:for )?(?:this|the|next) (?:week|month)))?$|^what(?:'s| is) (?:on )?(?:my |the )?(?:calendar|agenda|schedule)(?: (?:today|for today|tomorrow|(?:for )?(?:this|the|next) (?:week|month)))?$|^what do i have (?:on )?(?:today|tomorrow|this afternoon|this evening|this week|next week|this month)$|^what(?:'s| is) next on my (?:calendar|schedule)$/],
   ['home', /^(?:show (?:me )?|open )(?:my |the )?(?:home|house|lights|devices|dashboard|switches|smart home)(?: dashboard| controls)?$/],
 ];
 export function glanceCommand(text) {
@@ -57,7 +60,7 @@ export async function homePlace(config, signal) {
     if (!places.has(key)) {
       const found = (await json(`https://geocoding-api.open-meteo.com/v1/search?${new URLSearchParams({ name: typed, count: 1, language: 'en' })}`, { signal })).results?.[0];
       if (!found) throw new Error(`I couldn't find ${typed} on the map. Check the town in Settings.`);
-      places.set(key, { name: found.name, latitude: found.latitude, longitude: found.longitude, country: found.country_code || '' });
+      places.set(key, { name: found.name, latitude: found.latitude, longitude: found.longitude, country: found.country_code || '', admin1: found.admin1 || '', admin2: found.admin2 || '', admin3: found.admin3 || '' });
     }
     return places.get(key);
   }
@@ -79,6 +82,8 @@ export async function glanceWeather(config, signal) {
     hourly: 'temperature_2m,weather_code,precipitation_probability,is_day',
     daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset',
     ...(units === 'f' ? { temperature_unit: 'fahrenheit', wind_speed_unit: 'mph' } : {}) });
+  // Warnings (lib/weather-alerts.mjs) come with the forecast; a large country feed still on its way joins this reading when it lands.
+  const alertsSoon = weatherAlerts(place, { language: languageCode(config) }).catch(() => []);
   const data = await json(`https://api.open-meteo.com/v1/forecast?${params}`, { signal });
   // The hours from the current one on, as local "YYYY-MM-DDTHH:MM" times of the place.
   const nowHour = String(data.current.time).slice(0, 13);
@@ -92,6 +97,8 @@ export async function glanceWeather(config, signal) {
     now: { temp: Math.round(data.current.temperature_2m), feels: Math.round(data.current.apparent_temperature), words, icon, day: data.current.is_day === 1,
       wind: Math.round(data.current.wind_speed_10m), windUnit: units === 'f' ? 'mph' : 'km/h', raining: data.current.precipitation > 0 },
     hours, days, sunrise: data.daily.sunrise[0]?.slice(11, 16) || '', sunset: data.daily.sunset[0]?.slice(11, 16) || '', source: 'Open-Meteo' };
+  result.alerts = (await Promise.race([alertsSoon, new Promise((r) => setTimeout(r, 4000, null))])) ?? [];
+  void alertsSoon.then((alerts) => { result.alerts = alerts; });
   weatherCache = { key, at: Date.now(), data: result };
   return result;
 }
@@ -102,7 +109,8 @@ export function weatherLine(w) {
   const today = w.days[0];
   return `It's ${w.now.temp} degrees and ${w.now.words.toLowerCase() || 'mild'} in ${w.place}`
     + (today ? `, with a high of ${today.max} and a low of ${today.min}` : '')
-    + (w.now.raining ? '. It is raining now.' : rainSoon >= 50 ? `. Rain is likely in the next few hours.` : '.');
+    + (w.now.raining ? '. It is raining now.' : rainSoon >= 50 ? `. Rain is likely in the next few hours.` : '.')
+    + (w.alerts?.length ? ` There's ${w.alerts.slice(0, 2).map((alert) => alertWords(alert)).join(', and ')}.` : '');
 }
 
 let radarCache = { at: 0, data: null };
@@ -137,26 +145,52 @@ export async function glanceTile(kind, frame, z, x, y) {
 }
 
 /** Today's and tomorrow's events from every Home Assistant calendar, soonest first (at most 10). */
-export async function glanceCalendar(config, signal, now = new Date()) {
-  if (!homeReady(config.home)) throw new Error('Connect Home Assistant in Settings to see your calendar here.');
-  const calendars = await ha(config.home, 'api/calendars', { signal });
+/** The days a calendar view covers: day (today and tomorrow), week (seven days from today), month (this month). */
+export function calendarRange(view, now = new Date()) {
   const start = new Date(now); start.setHours(0, 0, 0, 0);
-  const end = new Date(start); end.setDate(end.getDate() + 2);
+  if (view === 'month') start.setDate(1);
+  const end = new Date(start);
+  if (view === 'month') end.setMonth(end.getMonth() + 1); else end.setDate(end.getDate() + (view === 'week' ? 7 : 2));
+  return { start, end };
+}
+// What was said about the calendar's span: "this week", "next week", "this month".
+export function calendarView(text) {
+  const said = plain(text);
+  return /\bmonth\b/.test(said) ? 'month' : /\bweek\b/.test(said) ? 'week' : 'day';
+}
+
+/** The calendar for a view, from Home Assistant's calendars and the calendar links in settings: { calendars, events, view, from }. */
+export async function glanceCalendar(config, signal, now = new Date(), view = 'day') {
+  const links = config.calendars?.links || [];
+  if (!homeReady(config.home) && !links.length) throw new Error('Add a calendar link or connect Home Assistant in Settings to see your calendar here.');
+  const { start, end } = calendarRange(view, now);
   const range = new URLSearchParams({ start: start.toISOString(), end: end.toISOString() });
+  const calendars = homeReady(config.home) ? await ha(config.home, 'api/calendars', { signal }).catch((error) => (links.length ? [] : Promise.reject(error))) : [];
   const lists = await Promise.all(calendars.slice(0, 12).map(async (calendar) => {
     try { return (await ha(config.home, `api/calendars/${calendar.entity_id}?${range}`, { signal })).map((event) => ({ ...event, calendar: calendar.name })); }
     catch { return []; }
   }));
   const at = (when) => when?.dateTime ? new Date(when.dateTime) : when?.date ? new Date(`${when.date}T00:00:00`) : null;
-  const events = lists.flat().map((event) => ({ title: String(event.summary || 'Busy').slice(0, 80), calendar: String(event.calendar || '').slice(0, 40),
-    start: at(event.start)?.getTime() || 0, end: at(event.end)?.getTime() || 0, allDay: Boolean(event.start?.date && !event.start?.dateTime), where: String(event.location || '').slice(0, 60) }))
-    .filter((event) => event.start && event.end > now.getTime() - 60_000)
-    .sort((a, b) => a.start - b.start || a.allDay - b.allDay).slice(0, 10);
-  return { calendars: calendars.length, events };
+  const fromHome = lists.flat().map((event) => ({ title: String(event.summary || 'Busy').slice(0, 80), calendar: String(event.calendar || '').slice(0, 40),
+    start: at(event.start)?.getTime() || 0, end: at(event.end)?.getTime() || 0, allDay: Boolean(event.start?.date && !event.start?.dateTime), where: String(event.location || '').slice(0, 60) }));
+  const fromLinks = links.length ? await icalEvents(links, start.getTime(), end.getTime(), signal) : [];
+  const after = view === 'month' ? start.getTime() : now.getTime() - 60_000;
+  const events = [...fromHome, ...fromLinks]
+    .filter((event) => event.start && event.end > after)
+    .sort((a, b) => a.start - b.start || a.allDay - b.allDay).slice(0, view === 'month' ? 200 : view === 'week' ? 40 : 10);
+  return { calendars: calendars.length + links.length, events, view, from: start.getTime() };
 }
 
 /** A short spoken line for the calendar glance. */
 export function calendarLine(c, now = new Date()) {
+  if (c.view === 'week' || c.view === 'month') {
+    const span = c.view === 'week' ? 'in the next seven days' : 'this month';
+    const ahead = c.events.filter((event) => event.end > now.getTime());
+    if (!ahead.length) return `Nothing on your calendar ${span}.`;
+    const next = ahead[0], day = new Date(next.start).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+    const time = next.allDay ? '' : ` at ${new Date(next.start).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+    return `${ahead.length === 1 ? 'One thing' : `${ahead.length} things`} ${span}. Next: ${next.title}, ${day}${time}.`;
+  }
   const today = new Date(now); today.setHours(23, 59, 59, 999);
   const todays = c.events.filter((event) => event.start <= today.getTime());
   if (!c.calendars) return 'There are no calendars in Home Assistant yet.';

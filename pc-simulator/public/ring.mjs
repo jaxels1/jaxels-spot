@@ -3,6 +3,7 @@
 // "snooze" said after the wake word: server.mjs). Your own sound for alarms or timers, if one was saved (soundFor gives
 // its address), loops instead of the tone. loudFor(kind) is how loud it rings: 0 at the speaker's volume, else that
 // percent; loud(percent) sets the speaker for the ringing and loud(null) puts it back as it was.
+import { locale } from './i18n.mjs';
 const RING_MS = 10 * 60_000, RAMP_MS = 30_000, GAP_MS = 1700;
 
 export function createRinger({ audio, panel, soundFor = () => null, loudFor = () => 0, loud = () => {}, snooze, onChange = () => {}, onStop = () => {}, log = () => {} }) {
@@ -27,7 +28,7 @@ export function createRinger({ audio, panel, soundFor = () => null, loudFor = ()
     ringing = { alarm, began: performance.now(), timer: 0, player: null, loud: loudFor(alarm.kind) };
     if (ringing.loud) loud(ringing.loud);
     label.textContent = alarm.kind === 'timer' ? (alarm.label && alarm.label !== 'timer' ? `${alarm.label} timer` : 'Timer') : alarm.label && alarm.label !== 'alarm' ? alarm.label : 'Alarm';
-    time.textContent = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date());
+    time.textContent = new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit' }).format(new Date());
     snoozeButton.hidden = alarm.kind !== 'alarm';
     panel.hidden = false; panel.dataset.kind = alarm.kind;
     const source = soundFor(alarm.kind);

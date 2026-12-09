@@ -1,3 +1,5 @@
+import { FONTS, THEMES } from './look.mjs';
+import { SOUND_PACKS } from './sound-packs.mjs';
 import { builtins, expressionName, shapes } from './eye-dsl.mjs';
 import { creativeExample, normalizeAnimation } from './animation-dsl.mjs';
 import { base64 } from './audio.mjs';
@@ -361,7 +363,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   form('voice-form', async () => {
     await save({ personality: value('personality'), wakePhrase: value('wake-phrase'), language: value('language'), vad: Number(value('vad')),
       wakeWords: { words: [value('wake-word-1') || (value('wake-word-2') ? 'hey_computer' : ''), value('wake-word-2')].filter(Boolean), second: value('wake-second') || 'same' },
-      popGate: $('pop-gate').checked, wakeNeedsHey: $('wake-needs-hey').checked, wakeSensitivity: value('wake-sensitivity'), followUp: Math.min(15, Math.max(0, Math.round(Number(value('follow-up')) || 0))),
+      popGate: $('pop-gate').checked, wakeNeedsHey: $('wake-needs-hey').checked, soundPack: value('sound-pack') || 'jaxels', voiceLevel: Number(value('voice-level')) || 100, wakeSensitivity: value('wake-sensitivity'), followUp: Math.min(15, Math.max(0, Math.round(Number(value('follow-up')) || 0))),
       stt: { service: value('stt-service'), model: value('stt-model'), key: value('stt-key'), url: value('stt-url') },
       tts: { service: value('tts-service'), model: value('tts-model'), key: value('tts-key'), url: value('tts-url'), voice: value('tts-voice') },
       offline: { model: value('vosk-model'), python: value('vosk-python') },
@@ -610,6 +612,8 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
       select.value = c.wakeWords?.words?.[index] || '';
     }
     $('wake-second').value = c.wakeWords?.second || 'same';
+    if ($('sound-pack').options.length < 2) for (const [key, about] of Object.entries(SOUND_PACKS)) $('sound-pack').add(new Option(about.name, key));
+    $('sound-pack').value = c.soundPack || 'jaxels'; $('voice-level').value = c.voiceLevel || 100;
     $('pop-gate').checked = c.popGate; $('wake-needs-hey').checked = c.wakeNeedsHey; $('follow-up').value = c.followUp;
     $('wake-sensitivity').value = c.wakeSensitivity || 'normal'; showBedtime(); showWeather(); showMqtt(); showMonitor(); showHome(); $('morning-briefing').checked = c.morning?.briefing !== false; showSpotify();
     $('player-style').value = c.player.style; $('player-reactive').checked = c.player.reactive; showPlayerSetting();
@@ -700,13 +704,72 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     const w = state.settings?.weather;
     if (!w) return;
     $('weather-place').value = w.place || ''; choose('weather-units', w.units || 'auto');
+    $('calendar-links').value = (state.settings.calendars?.links || []).join(String.fromCharCode(10));
+    void showPhotos(); showLook();
   }
   form('weather-form', async () => {
-    await save({ weather: { place: value('weather-place'), units: chosen('weather-units') || 'auto' } });
+    await save({ weather: { place: value('weather-place'), units: chosen('weather-units') || 'auto' }, calendars: { links: $('calendar-links').value.split(/\s+/).filter(Boolean) } });
     showWeather();
     const w = state.settings.weather;
     note(w.place ? `Weather for ${w.place}.` : "Weather for Home Assistant's home location.", false, 'weather-result');
   }, 'weather-result');
+
+  // The look (public/look.mjs).
+  function showLook() {
+    const look = state.settings?.look;
+    if (!look) return;
+    for (const [id, table] of [['look-theme', THEMES], ['look-font', FONTS]]) if ($(id).options.length < 2) for (const [key, about] of Object.entries(table)) $(id).add(new Option(about.name, key));
+    $('look-theme').value = look.theme; $('look-font').value = look.font;
+  }
+  form('look-form', async () => {
+    await save({ look: { theme: value('look-theme'), font: value('look-font') } });
+    showLook();
+    note('Saved. The Spot changes at once.', false, 'look-result');
+  }, 'look-result');
+  // The photo frame (lib/photos.mjs, public/photos.mjs on the Spot).
+  async function showPhotos() {
+    const p = state.settings?.photos;
+    if (!p) return;
+    $('photos-on').checked = p.on; $('photos-after').value = p.after; $('photos-every').value = p.every; $('photos-clock').checked = p.clock !== false;
+    $('immich-url').value = p.immich?.url || ''; $('immich-album').value = p.immich?.album || '';
+    $('immich-key').placeholder = p.immich?.hasKey ? 'Saved; type to replace' : '';
+    try { const { kept, photos } = await api('photos'); $('photos-count').textContent = `${kept} photo${kept === 1 ? '' : 's'} kept on the Spot${photos.length > kept ? `, ${photos.length - kept} from Immich` : ''}.`; } catch {}
+  }
+  form('photos-form', async () => {
+    const key = $('immich-key').value.trim();
+    await save({ photos: { on: $('photos-on').checked, after: Number(value('photos-after')), every: Number(value('photos-every')), clock: $('photos-clock').checked,
+      immich: { url: value('immich-url'), album: value('immich-album'), ...(key ? { key } : {}) } } });
+    $('immich-key').value = '';
+    await showPhotos();
+    note(state.settings.photos.on ? `Photos after ${state.settings.photos.after} idle minutes.` : 'The photo frame is off.', false, 'photos-result');
+  }, 'photos-result');
+  // Each photo is drawn 720 pixels across (the screen is 480) as a JPEG here, so the Spot keeps a small file.
+  $('photos-add').addEventListener('change', async (event) => {
+    const files = [...event.target.files];
+    let added = 0;
+    for (const file of files) {
+      try {
+        const image = await createImageBitmap(file, { imageOrientation: 'from-image' });
+        const scale = Math.min(1, 720 / Math.min(image.width, image.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(image.width * scale); canvas.height = Math.round(image.height * scale);
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', .85));
+        const data = new Uint8Array(await blob.arrayBuffer());
+        let text = ''; for (let i = 0; i < data.length; i += 32768) text += String.fromCharCode(...data.subarray(i, i + 32768));
+        await api('photos', { jpeg: btoa(text) });
+        added++;
+        note(`Added ${added} of ${files.length}…`, false, 'photos-result');
+      } catch (error) { note(`${file.name}: ${error.message}`, true, 'photos-result'); }
+    }
+    event.target.value = '';
+    await showPhotos();
+    if (added) note(`Added ${added} photo${added === 1 ? '' : 's'}.`, false, 'photos-result');
+  });
+  $('photos-clear').addEventListener('click', async () => {
+    if (!confirm('Remove every photo kept on the Spot? Immich is not changed.')) return;
+    await api('photos', { clear: true }); await showPhotos();
+  });
 
   // Bedtime (public/bedtime.mjs on the Spot).
   function showBedtime() {
