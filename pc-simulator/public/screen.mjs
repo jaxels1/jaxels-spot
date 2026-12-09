@@ -7,11 +7,13 @@
 /** The inside of a [[...]] screen cue: { kind: 'list' | 'number' | 'picture' | 'choose', arg }, or null. */
 export function parseScreenCue(inner) {
   const text = String(inner || '').trim();
-  const match = /^(list|number|picture|image|photo|choose|choice|options)\s*(?::\s*(.*))?$/i.exec(text);
+  const match = /^(list|number|picture|image|photo|choose|choice|options|camera)\s*(?::\s*(.*))?$/i.exec(text);
   if (!match) return null;
   const kind = { image: 'picture', photo: 'picture', choice: 'choose', options: 'choose' }[match[1].toLowerCase()] || match[1].toLowerCase();
   const arg = (match[2] || '').trim();
   if (kind === 'picture') return arg ? { kind, arg: arg.slice(0, 60) } : null;
+  // A Home Assistant camera (lib/home-assistant.mjs): its entity, such as camera.front_door.
+  if (kind === 'camera') return /^camera\.[a-z0-9_]{1,80}$/.test(arg) ? { kind, arg } : null;
   if (kind === 'choose') {
     const options = arg.split(/\s*[|/]\s*|\s+or\s+/i).map((option) => option.replace(/^["']|["'.?!]$/g, '').trim()).filter(Boolean).slice(0, 3);
     return options.length >= 2 ? { kind, arg: options } : null;
@@ -115,6 +117,7 @@ export function numberIn(text) {
 }
 
 const HOLD_MS = 8000; // how long a list, picture or number stays after the answer ends
+const CAMERA_MS = 60_000; // how long a camera shows
 
 /** The screen layer over the eyes (in the .bezel, beside the eyes' iframe). */
 export class Screen {
@@ -183,6 +186,25 @@ export class Screen {
         image.src = src;
         this.layer.append(image);
       });
+    } else if (event.kind === 'camera') {
+      // A Home Assistant camera, its picture fetched again about once a second, for a minute or until tapped.
+      this.open('camera');
+      this.layer.replaceChildren();
+      const image = new Image(), began = performance.now(), turn = this.turn;
+      image.className = 'screen-picture screen-camera'; image.alt = 'Camera'; image.decoding = 'async';
+      let first = true;
+      const next = () => {
+        if (this.kind !== 'camera' || this.turn !== turn || performance.now() - began > CAMERA_MS) { if (this.kind === 'camera' && this.turn === turn) this.clear(); return; }
+        image.src = `/api/home/camera/${event.arg}?t=${Date.now()}`;
+      };
+      image.onload = () => {
+        if (first) { first = false; image.classList.add('on'); this.look({ gesture: 'look', y: -.5, strength: .45, duration_ms: 800, source: 'auto' }); }
+        this.cameraTimer = setTimeout(next, 900);
+      };
+      image.onerror = () => { if (first) this.clear(); else this.cameraTimer = setTimeout(next, 2000); };
+      image.onclick = (click) => { click.stopPropagation(); this.clear(); };
+      this.layer.append(image);
+      next();
     } else if (event.kind === 'choose') {
       this.open('choose');
       this.layer.replaceChildren();
@@ -221,11 +243,13 @@ export class Screen {
   replyDone() {
     if (!this.kind || this.kind === 'steps') return;
     clearTimeout(this.timer);
+    // A camera stays up for its minute (or until tapped).
+    if (this.kind === 'camera') return;
     this.timer = setTimeout(() => this.clear(), this.kind === 'choose' ? 20000 : HOLD_MS);
   }
 
   clear() {
-    clearTimeout(this.timer);
+    clearTimeout(this.timer); clearTimeout(this.cameraTimer);
     if (!this.kind) return;
     this.kind = '';
     this.layer.classList.remove('on', 'many');

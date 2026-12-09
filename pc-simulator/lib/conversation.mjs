@@ -40,7 +40,8 @@ export function quickNote(said, quick, reply) {
   const answer = String(reply || '').replace(/\[\[[^\]]*\]\]/g, '').replace(/\s+/g, ' ').trim();
   const done = [];
   if (quick.music && DONE[quick.music]) done.push(DONE[quick.music]);
-  if (quick.tool) done.push('the timer was set');
+  if (quick.tool) done.push(quick.tool === 'set_alarm' ? 'the alarm was set' : 'the timer was set');
+  if (quick.snooze) done.push('the alarm was snoozed');
   if (quick.cancel) done.push('the cancelling was done');
   if (!answer && !done.length) return null;
   const what = [done.length ? done.join(' and ') : '', answer ? `the answer "${answer}" was said for you` : ''].filter(Boolean).join(', and ');

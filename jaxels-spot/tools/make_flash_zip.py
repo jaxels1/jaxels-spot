@@ -25,9 +25,10 @@ BOOT = ROOT / 'build' / 'bootanimation'
 # refuses to boot (ro.control_privapp_permissions=enforce) if a privileged app asks for one that is not whitelisted.
 PRIVILEGED = {'INSTALL_PACKAGES', 'REBOOT', 'SHUTDOWN', 'STATUS_BAR', 'WRITE_SECURE_SETTINGS', 'START_ACTIVITIES_FROM_BACKGROUND',
               'SET_TIME'}
-RUNTIME = {'RECORD_AUDIO', 'CAMERA'}  # granted at first boot by default-permissions
+RUNTIME = {'RECORD_AUDIO', 'CAMERA', 'ACCESS_FINE_LOCATION'}  # granted at first boot by default-permissions (location: the Wi-Fi picker's list)
 ORDINARY = {'INTERNET', 'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'MODIFY_AUDIO_SETTINGS', 'WAKE_LOCK',
-            'FOREGROUND_SERVICE', 'RECEIVE_BOOT_COMPLETED', 'REQUEST_INSTALL_PACKAGES'}
+            'FOREGROUND_SERVICE', 'RECEIVE_BOOT_COMPLETED', 'REQUEST_INSTALL_PACKAGES', 'CHANGE_WIFI_STATE',
+            'CHANGE_WIFI_MULTICAST_STATE', 'WRITE_SETTINGS'}  # WRITE_SETTINGS: an app-op a preinstalled app holds
 
 
 def entry(name, compress=True, mode=0o644):

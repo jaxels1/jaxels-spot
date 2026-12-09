@@ -65,7 +65,7 @@ public final class HomeActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().setDecorFitsSystemWindows(false);
         audio = getSystemService(AudioManager.class);
-        stayAwake();
+        restoreScreen(); // after a crash during bedtime: the screen stays on by day again
         registerReceiver(zoneChanged, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED));
         // The Spot has no lock: jaxels shows over Android's lock screen and dismisses it, so a boot lands on the eyes.
         android.app.KeyguardManager keyguard = getSystemService(android.app.KeyguardManager.class);
@@ -98,6 +98,29 @@ public final class HomeActivity extends Activity {
         Updater.schedule(this);
         askForPermissions();
         waitForBrain();
+        watchRoomLight();
+    }
+
+    /** The room's light in lux from the Spot's light sensor, or -1 before the first reading (or without a sensor). The
+     * night clock's Auto brightness follows it. Reading a light sensor needs no permission. */
+    private volatile float roomLux = -1;
+    private void watchRoomLight() {
+        android.hardware.SensorManager sensors = getSystemService(android.hardware.SensorManager.class);
+        android.hardware.Sensor light = sensors == null ? null : sensors.getDefaultSensor(android.hardware.Sensor.TYPE_LIGHT);
+        if (light == null) return;
+        sensors.registerListener(new android.hardware.SensorEventListener() {
+            @Override public void onSensorChanged(android.hardware.SensorEvent event) { roomLux = event.values[0]; }
+            @Override public void onAccuracyChanged(android.hardware.Sensor sensor, int accuracy) { }
+        }, light, android.hardware.SensorManager.SENSOR_DELAY_NORMAL);
+    }
+    /** The sensor sends a reading only when the light changes (measured Dec 9 2026: after a restart in a steady dark room,
+     * no event for minutes), so until the first one this reads the sensor driver's own value (world-readable). */
+    float roomLight() {
+        if (roomLux >= 0) return roomLux;
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.FileReader("/sys/bus/iio/devices/iio:device1/in_illuminance_input"))) {
+            float lux = Float.parseFloat(in.readLine().trim());
+            return lux >= 0 ? lux : -1;
+        } catch (Exception e) { return -1; }
     }
 
     private void configureWeb() {
@@ -184,7 +207,20 @@ public final class HomeActivity extends Activity {
         catch (SecurityException e) { Log.w(TAG, "cannot keep the screen on while plugged in", e); }
     }
 
-    private boolean has(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
+    boolean has(String permission) { return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED; }
+
+    /** Asks for one permission on the Spot's screen (the Wi-Fi list needs location), once until it is answered. */
+    private volatile boolean asking;
+    void askFor(String permission) {
+        if (asking || has(permission)) return;
+        asking = true;
+        ui.post(() -> requestPermissions(new String[] { permission }, 2));
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (code == 2) asking = false;
+    }
 
     private void askForPermissions() {
         List<String> missing = new ArrayList<>();
@@ -201,6 +237,23 @@ public final class HomeActivity extends Activity {
                 web.evaluateJavascript("window.dispatchEvent(new CustomEvent('jaxels-spot',{detail:" + data + "}))", null);
             } catch (JSONException e) { Log.e(TAG, "event", e); }
         });
+    }
+
+    /** The baby monitor: the wake word's 80 ms pieces gathered into 200 ms (3,200 samples, 16 kHz) and handed to the page
+     * as 16-bit little-endian PCM in base64; the page sends them on to the listening phone. Called on the wake thread. */
+    private final short[] monitorBuffer = new short[3200];
+    private int monitorFill;
+    void monitorSound(short[] chunk) {
+        for (short sample : chunk) {
+            monitorBuffer[monitorFill++] = sample;
+            if (monitorFill == monitorBuffer.length) {
+                java.nio.ByteBuffer bytes = java.nio.ByteBuffer.allocate(monitorBuffer.length * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (short s : monitorBuffer) bytes.putShort(s);
+                monitorFill = 0;
+                try { send("monitor-sound", new JSONObject().put("pcm", android.util.Base64.encodeToString(bytes.array(), android.util.Base64.NO_WRAP))); }
+                catch (JSONException ignored) { }
+            }
+        }
     }
 
     private void sendVolume(boolean show) {
@@ -239,21 +292,113 @@ public final class HomeActivity extends Activity {
 
     @Override public void onBackPressed() { /* the Spot is always home */ }
 
-    /** "Sleep the screen" from the power menu: the backlight goes off but jaxels keeps listening, ringing and updating. */
-    void sleep() {
+    /**
+     * "Sleep the screen" from the power menu, and bedtime: black at the lowest backlight, or (off) the screen fully off,
+     * which Android allows a launcher only by letting the screen time out: "stay on while plugged in" goes off and the
+     * timeout to its shortest (10 s) until the screen wakes again. Either way jaxels keeps listening, ringing and updating.
+     * The settings it changes are noted first and put back on wake and on every start, so a crash cannot leave the Spot
+     * timing out by day. A tap, a button or the wake word lights the screen again.
+     */
+    void sleep(boolean off) {
         ui.post(() -> {
             asleep = true;
             sleepCover.setVisibility(View.VISIBLE);
             WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.screenBrightness = 0f;
+            // The panel's lowest level. Measured on the Spot (Dec 9 2026): a window brightness under 0.04, 0 included, is
+            // ignored and the backlight stays at the day level (166), so "black" was lit from behind; 0.04 gives 11.
+            lp.screenBrightness = LOWEST;
+            getWindow().setAttributes(lp);
+            if (off && offWorks && !screenOff) turnScreenOff();
+        });
+    }
+
+    private volatile boolean screenOff;
+    /** False after the microphone went silent with the screen off (WakeWord): from then on bedtime stays "dark". */
+    private volatile boolean offWorks = true;
+    private static final String PREFS = "screen", SAVED_TIMEOUT = "timeout";
+
+    private void turnScreenOff() {
+        try {
+            android.content.SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+            int timeout = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_OFF_TIMEOUT, 60000);
+            if (!prefs.contains(SAVED_TIMEOUT)) prefs.edit().putInt(SAVED_TIMEOUT, timeout).commit();
+            android.provider.Settings.Global.putInt(getContentResolver(), android.provider.Settings.Global.STAY_ON_WHILE_PLUGGED_IN, 0);
+            android.provider.Settings.System.putInt(getContentResolver(), android.provider.Settings.System.SCREEN_OFF_TIMEOUT, 10000);
+            // The Spot's Android shows an always-on ambient screen (SystemUI's doze) when the screen goes off: measured
+            // Dec 9 2026, the panel stayed on at backlight 160. Off means off: always-on is turned off here.
+            android.provider.Settings.Secure.putInt(getContentResolver(), "doze_always_on", 0);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            screenOff = true;
+            Log.i(TAG, "bedtime: screen turning off");
+        } catch (Exception e) {
+            Log.w(TAG, "bedtime: the screen cannot turn off, staying dark", e);
+            offWorks = false;
+            restoreScreen();
+        }
+    }
+
+    /** Puts back what turnScreenOff changed (also on every start). */
+    private void restoreScreen() {
+        screenOff = false;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        stayAwake();
+        android.content.SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (prefs.contains(SAVED_TIMEOUT)) {
+            try { android.provider.Settings.System.putInt(getContentResolver(), android.provider.Settings.System.SCREEN_OFF_TIMEOUT, prefs.getInt(SAVED_TIMEOUT, 60000)); }
+            catch (Exception e) { Log.w(TAG, "screen timeout not restored", e); }
+            prefs.edit().remove(SAVED_TIMEOUT).commit();
+        }
+    }
+
+    boolean screenIsOff() { return screenOff; }
+
+    /** The microphone heard only silence with the screen off (WakeWord): light it again as a black screen instead. */
+    void screenOffFailed() {
+        if (!screenOff) return;
+        offWorks = false;
+        Log.w(TAG, "bedtime: the microphone was silent with the screen off; staying dark instead");
+        ui.post(() -> { restoreScreen(); lightUp(); });
+        try { send("bedtime", new JSONObject().put("fallback", "dark")); } catch (JSONException ignored) { }
+    }
+
+    String screenState() { return screenOff ? "off" : asleep ? "dark" : night ? "night" : "on"; }
+
+    /** Bedtime's night clock: the page shows the clock itself; the backlight goes to `level` (0 = the panel's lowest)
+     * instead of the day brightness. wake() puts the day brightness back. */
+    private volatile boolean night;
+    static final float LOWEST = 0.04f;
+    void night(float level) {
+        ui.post(() -> {
+            if (screenOff) { restoreScreen(); lightUp(); }
+            asleep = false; night = true;
+            sleepCover.setVisibility(View.GONE);
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = Math.max(LOWEST, Math.min(1f, level));
             getWindow().setAttributes(lp);
         });
     }
 
+    /** Turns the screen itself back on (it may be off, not only black). */
+    private void lightUp() {
+        android.os.PowerManager power = getSystemService(android.os.PowerManager.class);
+        @SuppressWarnings("deprecation")
+        android.os.PowerManager.WakeLock bright = power.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+            | android.os.PowerManager.ACQUIRE_CAUSES_WAKEUP | android.os.PowerManager.ON_AFTER_RELEASE, "jaxels:wake");
+        bright.acquire(3000);
+    }
+
     void wake() {
         ui.post(() -> {
+            if (screenOff) { restoreScreen(); lightUp(); }
+            if (night && !asleep) {
+                night = false;
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.screenBrightness = brightness;
+                getWindow().setAttributes(lp);
+                return;
+            }
             if (!asleep) return;
-            asleep = false;
+            asleep = false; night = false;
             sleepCover.setVisibility(View.GONE);
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.screenBrightness = brightness;
@@ -273,7 +418,7 @@ public final class HomeActivity extends Activity {
         float level = (float) (Math.max(5, Math.min(100, percent)) / 100);
         ui.post(() -> {
             brightness = level;
-            if (asleep) return;
+            if (asleep || night) return;
             WindowManager.LayoutParams lp = getWindow().getAttributes();
             lp.screenBrightness = level;
             getWindow().setAttributes(lp);
@@ -307,7 +452,12 @@ public final class HomeActivity extends Activity {
         bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
     }
 
-    @Override protected void onResume() { super.onResume(); SystemUi.lock(this, true); hideSystemBars(); if (pageLoaded) sendVolume(false); }
+    @Override protected void onResume() {
+        super.onResume(); SystemUi.lock(this, true); hideSystemBars(); if (pageLoaded) sendVolume(false);
+        // Started again while in front, the brain's service may use the microphone with the screen off (Android 11
+        // lets a service hear only if it was started while the app was in front).
+        startForegroundService(new Intent(this, BrainService.class));
+    }
     @Override protected void onPause() { super.onPause(); SystemUi.lock(this, false); }
 
     /**

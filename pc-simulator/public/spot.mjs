@@ -33,7 +33,7 @@ export function native(name, ...args) {
 // reached through the launcher. It reports each word as it starts (onRangeStart), so word reactions stay on the voice.
 if (bridge && typeof bridge.speak === 'function') {
   const live = new Map();
-  let next = 0;
+  let next = 0, spokenLang = '';
   const voice = { name: 'Android voice', lang: navigator.language, localService: true, default: true, voiceURI: 'android-tts' };
   class SpotUtterance {
     constructor(text = '') { this.text = String(text); this.volume = 1; this.rate = 1; this.pitch = 1; this.voice = null; this.lang = ''; }
@@ -43,6 +43,8 @@ if (bridge && typeof bridge.speak === 'function') {
     getVoices: () => (native('ttsReady') ? [voice] : []),
     speak(utterance) {
       const id = `u${++next}`; live.set(id, utterance);
+      // The Android voice speaks the reply language (SpotBridge.voiceLanguage), told only when it changes.
+      if (utterance.lang && utterance.lang !== spokenLang) { spokenLang = utterance.lang; native('voiceLanguage', utterance.lang); }
       native('speak', id, utterance.text, Number(utterance.rate) || 1, Number(utterance.pitch) || 1, Number(utterance.volume ?? 1));
     },
     cancel() {

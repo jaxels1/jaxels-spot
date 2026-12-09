@@ -70,6 +70,14 @@
           <button type="button" class="player-button" data-music="next" aria-label="Next song"><svg><use href="#i-next"/></svg></button>
         </div>
         <!-- Microphone mode (mic-screen.mjs): the Spot as the computer's USB microphone. -->
+        <!-- Bedtime (bedtime.mjs, night-clock.mjs): the night clock, and the time shown after a tap on the dark screen. -->
+        <div id="night-clock" class="night-clock" role="timer" hidden></div>
+        <div id="monitor-mark" class="monitor-mark" role="status" hidden>Listening from a phone</div>
+        <!-- Glance screens (glance.mjs): weather, rain map, calendar, home. -->
+        <div id="glance" class="glance" role="region" aria-label="Glance" hidden></div>
+        <div id="bedtime-cover" class="bedtime-cover" aria-hidden="true"></div>
+        <div id="sunrise" class="sunrise" aria-hidden="true" hidden></div>
+        <div id="ring" class="ring" role="alertdialog" aria-label="Alarm" hidden><p class="ring-time"></p><p class="ring-label"></p><div class="ring-buttons"><button type="button" class="ring-snooze">Snooze</button><button type="button" class="ring-stop">Stop</button></div></div>
         <div id="mic-screen" class="mic-screen" role="status" hidden>
           <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-mic"/></svg>
           <p class="mic-caption"></p>
@@ -89,8 +97,8 @@
           <button type="button" class="tile cc-pill" data-quick="settings"><svg><use href="#i-qr"/></svg><span>Settings</span></button>
           <button type="button" class="tile cc-pill pc-only" data-quick="reboot" aria-label="Replay boot" title="Replay boot"><svg><use href="#i-reboot"/></svg><span>Reboot</span></button>
           <button type="button" class="tile cc-pill spot-only" data-quick="power"><svg><use href="#i-power"/></svg><span>Power</span></button>
-          <div class="tile cc-brain" role="radiogroup" aria-label="Thinking: the cloud, the home server, or automatic" title="Auto: the cloud thinks, the home server speaks and takes over when the cloud fails. Local: always the home server. Cloud: never the home server.">
-            <button type="button" role="radio" data-brain="auto" aria-checked="true">Auto</button><button type="button" role="radio" data-brain="local" aria-checked="false">Local</button><button type="button" role="radio" data-brain="cloud" aria-checked="false">Cloud</button>
+          <div class="tile cc-brain" role="radiogroup" aria-label="Assistant: the cloud or the home server" title="Cloud: the cloud answers. Local: the home server answers, and nothing goes to the cloud.">
+            <button type="button" role="radio" data-brain="cloud" aria-checked="true">Cloud</button><button type="button" role="radio" data-brain="local" aria-checked="false">Local</button>
           </div>
           <button type="button" class="tile cc-close" data-quick="close" aria-label="Close quick settings"><svg><use href="#i-up"/></svg></button>
         </div>
@@ -120,7 +128,7 @@
     <section id="companion" class="companion" tabindex="-1" aria-label="Companion configurator">
       <div class="tabbar" role="tablist" aria-label="Companion sections">
         <button id="talk-tab" type="button" role="tab" aria-selected="true" aria-controls="talk-panel" data-tab="talk">Talk</button>
-        <button id="connections-tab" type="button" role="tab" aria-selected="false" aria-controls="connections-panel" data-tab="connections" tabindex="-1">Connections</button>
+        <button id="connections-tab" type="button" role="tab" aria-selected="false" aria-controls="connections-panel" data-tab="connections" tabindex="-1">Settings</button>
         <button id="voice-tab" type="button" role="tab" aria-selected="false" aria-controls="voice-panel" data-tab="voice" tabindex="-1">Voice</button>
         <button id="studio-tab" type="button" role="tab" aria-selected="false" aria-controls="studio-panel" data-tab="studio" tabindex="-1">Eye Studio</button>
         <button id="activity-tab" type="button" role="tab" aria-selected="false" aria-controls="activity-panel" data-tab="activity" tabindex="-1">Activity</button>
@@ -144,40 +152,185 @@
         <p class="subtle talk-note">Enter to send · Shift+Enter for a new line</p>
       </section>
 
-      <section id="connections-panel" class="panel" role="tabpanel" aria-labelledby="connections-tab" hidden>
-        <div class="section-title"><div><h2>Connections</h2><p>Choose a model and test its connection.</p></div></div>
-        <form id="connections-form" class="form-grid">
-          <label>AI provider<select id="provider"><option value="demo">Local demo</option><option value="ollama">Ollama</option><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option><option value="anthropic">Anthropic</option><option value="custom">OpenAI-compatible endpoint</option></select></label>
-          <label>Voice pipeline<select id="mode"><option value="modular">Modular speech and text</option><option value="realtime">Native realtime audio</option></select></label>
-          <label id="provider-url-row" class="span-2">Base URL<input id="provider-url" type="url" placeholder="http://127.0.0.1:11434"></label>
-          <label id="provider-key-row" class="span-2">API key<input id="provider-key" type="password" autocomplete="new-password" placeholder="Enter key"><small id="key-note"></small></label>
-          <label id="model-row">Text model<input id="model" list="model-list" placeholder="Select or enter model ID"><datalist id="model-list"></datalist></label>
-          <label id="model-choice-row">Available models<select id="model-options"><option value="">Test and load models</option></select></label>
-          <label id="api-row">OpenAI text API<select id="openai-api"><option value="responses">Responses</option><option value="chat">Chat Completions</option></select></label>
-          <label id="realtime-row">Realtime model<input id="realtime-model" list="model-list" placeholder="Realtime or Live model ID"></label>
-          <label id="voice-live-row">Realtime voice<input id="realtime-voice" placeholder="marin or Kore"></label>
-          <div class="actions span-2"><button class="primary" type="submit">Save connection</button><button id="test-connection" type="button" class="secondary">Test and load models</button><button id="clear-key" type="button" class="text-button" hidden>Remove stored key</button></div>
-          <p id="connection-result" class="span-2 field-note" role="status"></p>
-        </form>
-        <form id="home-server-form" class="form-grid">
-          <h3 class="span-2">Home server</h3>
-          <p class="span-2 field-note">On Auto, Gemini thinks and hears and the home server speaks (its voice answers in about half a second). When the internet is down or Gemini is out of quota, the home server does everything, then hands back on its own.</p>
-          <label class="span-2">Use<select id="home-server-use"><option value="auto">Auto: the cloud thinks, the home server speaks and is the backup</option><option value="local">Local: always the home server</option><option value="cloud">Cloud: never the home server</option></select></label>
-          <label>Address<input id="home-server-url" inputmode="url" placeholder="192.168.1.20" autocomplete="off"></label>
-          <label>Voice (Piper model or Kokoro voice)<input id="home-server-voice" placeholder="speaches-ai/piper-en_US-ryan-medium"></label>
-          <details class="span-2"><summary>Models</summary>
-            <div class="form-grid"><label>Thinking model (Ollama)<input id="home-server-chat" placeholder="granite4:tiny-h"></label>
-            <label>Hearing model (Whisper)<input id="home-server-speech" placeholder="Systran/faster-whisper-base.en"></label></div>
-          </details>
-          <div class="actions span-2"><button class="primary" type="submit">Save home server</button><button id="check-home-server" type="button" class="secondary">Check home server</button></div>
-          <p id="home-server-result" class="span-2 field-note" role="status"></p>
-        </form>
-        <form id="internet-form" class="form-grid">
-          <h3 class="span-2">Internet</h3>
-          <p class="span-2 field-note">Relay: plug the Spot into a computer by USB and run <code>node relay.mjs</code> (from jaxels-spot/tools) on it. jaxels and the home server then reach the internet through that computer's own connection, such as a phone hotspot.</p>
-          <label class="span-2">Use<select id="internet-use"><option value="auto">Auto: the home network, and the relay when it has no internet</option><option value="home">Home: always the home network</option><option value="relay">Relay: always the computer on USB</option></select></label>
-          <p id="internet-result" class="span-2 field-note" role="status"></p>
-        </form>
+      <section id="connections-panel" class="panel settings" role="tabpanel" aria-labelledby="connections-tab" hidden>
+        <div class="section-title"><div><h2>Settings</h2><p>How jaxels gets online, and who answers.</p></div></div>
+        <p id="setup-banner" class="setup-banner" hidden>Let’s set jaxels up: pick Cloud or Local below, then Save and test. That’s all it needs.</p>
+
+        <section class="setting" aria-labelledby="wifi-title">
+          <h3 id="wifi-title">Wi-Fi</h3>
+          <div class="segmented" role="radiogroup" aria-labelledby="wifi-title">
+            <label><input type="radio" name="internet-use" value="home"><span>Independent</span></label>
+            <label><input type="radio" name="internet-use" value="relay"><span>Relay</span></label>
+          </div>
+          <p id="internet-result" class="field-note" role="status"></p>
+          <div id="wifi-own">
+            <p class="field-note">The Spot goes online through its own Wi-Fi. Pick its network here.</p>
+            <ul id="wifi-list" class="wifi-list" aria-label="Wi-Fi networks"></ul>
+            <form id="wifi-join" class="form-grid" hidden>
+              <label>Network<input id="wifi-ssid" autocomplete="off" maxlength="32" required></label>
+              <label id="wifi-password-row">Password<input id="wifi-password" type="password" autocomplete="new-password" maxlength="63"></label>
+              <div class="actions span-2"><button class="primary" type="submit">Join</button><button id="wifi-cancel" type="button" class="text-button">Cancel</button></div>
+            </form>
+            <div class="actions"><button id="wifi-scan" type="button" class="secondary">Find networks</button><button id="wifi-other" type="button" class="text-button">Other network</button></div>
+            <p id="wifi-result" class="field-note" role="status"></p>
+          </div>
+          <div id="wifi-relay" hidden>
+            <p class="field-note">Plug the Spot into a computer by USB and run <code>node relay.mjs</code> (from jaxels-spot/tools) on it. jaxels and the home server then go online through that computer, such as over a phone hotspot.</p>
+          </div>
+        </section>
+
+        <section class="setting" aria-labelledby="assistant-title">
+          <h3 id="assistant-title">Assistant</h3>
+          <div class="segmented" role="radiogroup" aria-labelledby="assistant-title">
+            <label><input type="radio" name="home-server-use" value="cloud"><span>Cloud</span></label>
+            <label><input type="radio" name="home-server-use" value="local"><span>Local</span></label>
+          </div>
+          <p id="assistant-result" class="field-note" role="status"></p>
+          <form id="cloud-setup" class="form-grid">
+            <div class="span-2 service-pick" role="radiogroup" aria-label="Cloud service">
+              <label class="service"><input type="radio" name="cloud-service" value="gemini"><span><b>Google Gemini</b><small>One free key: thinking, hearing, voice and web search.</small><em>Recommended</em></span></label>
+              <label class="service"><input type="radio" name="cloud-service" value="openai"><span><b>OpenAI</b><small>One key: thinking, hearing and voice.</small></span></label>
+            </div>
+            <label class="span-2">API key<input id="cloud-key" type="password" autocomplete="new-password" spellcheck="false"><small><span id="cloud-key-note"></span> <a id="cloud-key-link" target="_blank" rel="noopener noreferrer">Get a key</a></small></label>
+            <label>Model<select id="cloud-model"><option value="">Paste the key to see models</option></select></label>
+            <label>Voice<select id="cloud-voice"></select></label>
+            <div class="actions span-2"><button class="primary" type="submit">Save and test</button></div>
+          </form>
+          <form id="local-setup" class="form-grid" hidden>
+            <label class="span-2">Home server<span class="inline-field"><input id="local-server" inputmode="url" placeholder="192.168.1.20" autocomplete="off"><button id="local-find" type="button" class="secondary">Find it</button></span></label>
+            <label>Model<select id="local-model"><option value="">Find the server to see models</option></select></label>
+            <label>Voice<select id="local-voice"></select></label>
+            <div class="actions span-2"><button class="primary" type="submit">Save and test</button></div>
+          </form>
+        </section>
+
+        <section class="setting" aria-labelledby="monitor-title">
+          <h3 id="monitor-title">Baby monitor</h3>
+          <form id="monitor-form" class="form-grid">
+            <label class="check span-2"><input id="monitor-on" type="checkbox"> Let a paired phone listen to this room</label>
+            <p class="span-2 field-note">Pair your phone (Settings on the Spot, Phone), open jaxels on it and press Listen. The Spot shows “Listening from a phone” while anyone listens, and its mute button stops the sound. Nothing is recorded or kept. Up to four phones at once.</p>
+            <div class="actions span-2"><button id="monitor-listen" type="button" class="primary">Listen</button><meter id="monitor-level" min="0" max="1" value="0" aria-label="Sound in the room"></meter></div>
+            <p id="monitor-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
+
+        <section class="setting" aria-labelledby="weather-title">
+          <h3 id="weather-title">Weather and glances</h3>
+          <form id="weather-form" class="form-grid">
+            <label class="span-2">Your town<input id="weather-place" type="text" maxlength="80" placeholder="Blank: Home Assistant's home location" autocomplete="address-level2"></label>
+            <div class="span-2 segmented" role="radiogroup" aria-label="Degrees">
+              <label><input type="radio" name="weather-units" value="auto"><span>Auto</span></label>
+              <label><input type="radio" name="weather-units" value="c"><span>°C</span></label>
+              <label><input type="radio" name="weather-units" value="f"><span>°F</span></label>
+            </div>
+            <p class="span-2 field-note">Swipe sideways on the face for the weather, the rain map, your calendar and your home (the last two from Home Assistant). Or say “show the weather”, “show the rain map”, “what’s on my calendar”, “show my lights”.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="weather-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
+
+        <section class="setting" aria-labelledby="bedtime-title">
+          <h3 id="bedtime-title">Bedtime</h3>
+          <form id="bedtime-form" class="form-grid">
+            <label class="check span-2"><input id="morning-briefing" type="checkbox"> Morning briefing when you stop an alarm or say "good morning" (time, weather, calendar, next alarm)</label>
+            <label class="check span-2"><input id="bedtime-on" type="checkbox"> Go dark at night (it still hears you, rings alarms and plays music)</label>
+            <label>From<input id="bedtime-start" type="time" required></label>
+            <label>Until<input id="bedtime-end" type="time" required></label>
+            <div class="span-2 segmented" role="radiogroup" aria-label="Screen at bedtime">
+              <label><input type="radio" name="bedtime-screen" value="off"><span>Screen off</span></label>
+              <label><input type="radio" name="bedtime-screen" value="dark"><span>Black, lowest light</span></label>
+              <label><input type="radio" name="bedtime-screen" value="clock"><span>Night clock</span></label>
+            </div>
+            <div class="span-2 segmented" role="radiogroup" aria-label="Night clock style">
+              <label><input type="radio" name="bedtime-clock" value="eyes"><span>Sleeping eyes</span></label>
+              <label><input type="radio" name="bedtime-clock" value="red"><span>Red digits</span></label>
+              <label><input type="radio" name="bedtime-clock" value="moon"><span>Tonight’s moon</span></label>
+              <label><input type="radio" name="bedtime-clock" value="hands"><span>Clock hands</span></label>
+            </div>
+            <label class="span-2">Night clock brightness<select id="bedtime-level">
+              <option value="auto">Auto: follows the room’s light</option>
+              <option value="1">1 (darkest)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
+              <option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10 (brightest)</option>
+            </select></label>
+            <p class="span-2 field-note">The night clock also shows your next alarm. With any screen, a tap shows the time for a few seconds. Say “goodnight” to go dark now, “good morning” to come back.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="bedtime-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
+
+        <section class="setting" aria-labelledby="spotify-title">
+          <h3 id="spotify-title">Speaker</h3>
+          <form id="spotify-form" class="form-grid">
+            <label class="check span-2"><input id="spotify-on" type="checkbox"> Show up as a speaker in the Spotify app</label>
+            <label class="check span-2"><input id="airplay-on" type="checkbox"> Show up as an AirPlay speaker for iPhone, iPad and Mac</label>
+            <label class="span-2">Speaker name<input id="spotify-name" maxlength="40" autocomplete="off" placeholder="Jaxels"></label>
+            <p class="span-2 field-note">On the same Wi-Fi, pick this name in Spotify’s speaker list (needs Premium), in AirPlay on an iPhone or Mac, or in Home Assistant and casting apps. Say “pause”, “resume” or “stop”. With AirPlay, “next song” works too; with Spotify, skip songs in the app.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="spotify-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
+
+        <section class="setting" aria-labelledby="home-title">
+          <h3 id="home-title">Home Assistant</h3>
+          <form id="home-form" class="form-grid">
+            <label class="span-2">Address<span class="inline-field"><input id="home-url" inputmode="url" placeholder="homeassistant.local" autocomplete="off"><button id="home-find" type="button" class="secondary">Find it</button></span></label>
+            <label class="span-2">Long-lived access token<input id="home-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste a token"></label>
+            <p class="span-2 field-note">In Home Assistant: your profile, Security, Long-lived access tokens, Create token. Then say things like “turn off the kitchen lights”, “is the garage open?” or “show the front door camera”.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save and test</button><button id="home-clear" type="button" class="secondary">Remove</button></div>
+            <p id="home-result" class="span-2 field-note" role="status"></p>
+          </form>
+          <!-- jaxels as a device in Home Assistant (lib/ha-mqtt.mjs). -->
+          <form id="mqtt-form" class="form-grid">
+            <h4 class="span-2">This speaker in Home Assistant</h4>
+            <label class="span-2">MQTT broker<input id="mqtt-url" inputmode="url" placeholder="mqtt://192.168.1.5:1883" autocomplete="off" spellcheck="false"></label>
+            <label>Name<input id="mqtt-username" autocomplete="off" spellcheck="false" placeholder="Optional"></label>
+            <label>Password<input id="mqtt-key" type="password" autocomplete="off" spellcheck="false" placeholder="Optional"></label>
+            <p class="span-2 field-note">The broker your Home Assistant's MQTT integration uses (the Mosquitto add-on: your Home Assistant's address, port 1883, and a Home Assistant user). The speaker then shows up in Home Assistant by itself, with its volume, bedtime and night clock, Stop alarm, Goodnight, what is on screen, the next alarm, what is playing, and Announce: automations can make it say something.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save and connect</button><button id="mqtt-clear" type="button" class="secondary">Remove</button></div>
+            <p id="mqtt-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
+
+        <section class="setting" aria-labelledby="check-title">
+          <h3 id="check-title">Check</h3>
+          <p class="field-note">Tries every part the way a spoken question uses it. Nothing is played.</p>
+          <ul id="check-list" class="check-list" aria-live="polite"></ul>
+          <div class="actions"><button id="check-all" type="button" class="secondary">Test everything</button></div>
+        </section>
+
+        <details class="setting advanced">
+          <summary>Advanced</summary>
+          <p class="field-note">Any provider, model or endpoint by hand. Saving Assistant above sets these again.</p>
+            <form id="connections-form" class="form-grid">
+              <label>AI provider<select id="provider"><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="custom">OpenAI-compatible endpoint</option><option value="ollama">Ollama</option><option value="demo">Demo (no key)</option></select></label>
+              <label id="model-row">Model<input id="model" list="model-list" placeholder="Select or enter model ID"><datalist id="model-list"></datalist></label>
+              <label id="provider-key-row" class="span-2">API key<input id="provider-key" type="password" autocomplete="new-password" placeholder="Enter key"><small id="key-note"></small></label>
+              <label id="provider-url-row" class="span-2">Base URL<input id="provider-url" type="url" placeholder="http://127.0.0.1:11434"></label>
+              <details class="span-2"><summary>More</summary>
+                <div class="form-grid">
+                  <label id="model-choice-row">Available models<select id="model-options"><option value="">Test and load models</option></select></label>
+                  <label>Voice pipeline<select id="mode"><option value="modular">Modular speech and text</option><option value="realtime">Native realtime audio</option></select></label>
+                  <label id="api-row">OpenAI text API<select id="openai-api"><option value="responses">Responses</option><option value="chat">Chat Completions</option></select></label>
+                  <label id="realtime-row">Realtime model<input id="realtime-model" list="model-list" placeholder="Realtime or Live model ID"></label>
+                  <label id="voice-live-row">Realtime voice<input id="realtime-voice" placeholder="marin or Kore"></label>
+                </div>
+              </details>
+              <div class="actions span-2"><button class="primary" type="submit">Save</button><button id="test-connection" type="button" class="secondary">Test and load models</button><button id="clear-key" type="button" class="text-button" hidden>Remove stored key</button></div>
+              <p id="connection-result" class="span-2 field-note" role="status"></p>
+            </form>
+          <form id="home-server-form" class="form-grid">
+            <label class="span-2">Home server address<input id="home-server-url" inputmode="url" placeholder="192.168.1.20" autocomplete="off"></label>
+            <details class="span-2"><summary>Voice and models</summary>
+              <div class="form-grid">
+                <label class="span-2">Voice (Piper model or Kokoro voice)<input id="home-server-voice" placeholder="speaches-ai/piper-en_US-ryan-medium"></label>
+                <label>Thinking model (Ollama)<input id="home-server-chat" placeholder="granite4:tiny-h"></label>
+                <label>Hearing model (Whisper)<input id="home-server-speech" placeholder="Systran/faster-whisper-base.en"></label>
+              </div>
+            </details>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button><button id="check-home-server" type="button" class="secondary">Check home server</button></div>
+            <p id="home-server-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </details>
       </section>
 
       <section id="voice-panel" class="panel" role="tabpanel" aria-labelledby="voice-tab" hidden>
@@ -186,6 +339,7 @@
           <label>Microphone<select id="microphone"><option value="">System default</option></select></label>
           <label>Speaker<select id="speaker"><option value="">System default</option></select></label>
           <div class="actions span-2"><button id="refresh-devices" type="button" class="secondary">Find devices</button><button id="speaker-test" type="button" class="secondary">Test speaker</button></div>
+          <details class="span-2"><summary>Custom speech services (Advanced)</summary><p class="field-note">Settings, Assistant chooses these for you. Change them here only to mix services.</p><div class="form-grid">
           <label>Speech recognition<select id="stt-service"><option value="browser">Browser speech</option><option value="gemini">Gemini</option><option value="vosk">Vosk offline</option><option value="openai">OpenAI Whisper</option><option value="groq">Groq Whisper</option><option value="deepgram">Deepgram</option><option value="whisper_lan">LAN Whisper</option></select></label>
           <label>Speech output<select id="tts-service"><option value="browser">System voice</option><option value="off">Text only</option><option value="openai">OpenAI TTS</option><option value="elevenlabs">ElevenLabs</option><option value="gemini">Gemini TTS</option><option value="piper">LAN Piper</option><option value="kokoro">LAN Kokoro</option></select></label>
           <label id="stt-model-row">Recognition model<input id="stt-model" placeholder="Provider default"></label>
@@ -195,17 +349,34 @@
           <label id="stt-url-row">Recognition base URL<input id="stt-url" type="url" placeholder="http://localhost:8000/v1"></label>
           <label id="tts-url-row">Speech base URL<input id="tts-url" type="url" placeholder="http://localhost:8880/v1"></label>
           <label id="tts-voice-row">Voice or voice ID<input id="tts-voice" placeholder="Provider default"></label>
-          <label>Language<input id="language" maxlength="22" placeholder="en"></label>
+          </div></details>
+          <label>Language it hears and answers in<input id="language" maxlength="22" placeholder="en" list="language-codes" spellcheck="false"></label>
+          <datalist id="language-codes"><option value="en">English</option><option value="de">German</option><option value="fr">French</option><option value="es">Spanish</option><option value="it">Italian</option><option value="nl">Dutch</option><option value="pt">Portuguese</option><option value="pl">Polish</option><option value="sv">Swedish</option><option value="da">Danish</option><option value="no">Norwegian</option><option value="fi">Finnish</option><option value="cs">Czech</option><option value="tr">Turkish</option><option value="uk">Ukrainian</option><option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh">Chinese</option><option value="hi">Hindi</option></datalist>
           <label class="span-2">Personality<textarea id="personality" rows="3" maxlength="4000"></textarea></label>
           <label>Wake phrase (the Spot hears “hey computer” or “computer”; empty turns it off)<input id="wake-phrase" maxlength="90" placeholder="hey computer"></label>
           <label class="check"><input id="wake-needs-hey" type="checkbox"> Require “hey” (the newer model: only “hey computer” wakes it)</label>
+          <label>Wake word on the Spot<select id="wake-word-1"><option value="">Hey Computer (as above)</option></select></label>
+          <label>A second wake word, heard at the same time<select id="wake-word-2"><option value="">None</option></select></label>
+          <label>The second word asks<select id="wake-second"><option value="same">The same assistant</option><option value="local">The home server (Local)</option><option value="cloud">The cloud</option></select></label>
+          <label>Wake word sensitivity<select id="wake-sensitivity"><option value="low">Low: fewer false wakes (TV, videos)</option><option value="normal">Normal</option><option value="high">High: hears you from farther away</option></select></label>
           <label>Voice activity threshold<input id="vad" type="number" min="0.005" max="0.16" step="0.001"></label>
           <label class="span-2">Vosk model folder<input id="vosk-model" placeholder="Absolute path to an extracted Vosk model"></label>
           <label>Vosk Python executable<input id="vosk-python" placeholder="python"></label>
           <label>Follow-up listening (seconds the Spot keeps listening after a reply, without the wake word; 0 turns it off)<input id="follow-up" type="number" min="0" max="15" step="1"></label>
           <label class="check"><input id="pop-gate" type="checkbox"> Filter unmute pops</label>
-          <label class="span-2">Custom alarm sound<input id="alarm-sound" type="file" accept="audio/*"></label>
-          <div class="actions span-2" id="alarm-sound-options" hidden><button id="remove-alarm-sound" type="button" class="text-button">Use the default alarm tone</button></div>
+          <fieldset class="span-2 sounds">
+            <legend>Your own sounds</legend>
+            <div class="sound-row" data-kind="alarm"><span>Alarms</span><input type="file" accept="audio/*" aria-label="Your own alarm sound"><button type="button" class="text-button" hidden>Use the built-in tone</button>
+              <select aria-label="How loud alarms ring"><option value="0">At the speaker's volume</option><option value="30">30%</option><option value="50">50%</option><option value="70">70%</option><option value="100">100%</option></select></div>
+            <div class="sound-row" data-kind="timer"><span>Timers</span><input type="file" accept="audio/*" aria-label="Your own timer sound"><button type="button" class="text-button" hidden>Use the alarm's sound</button>
+              <select aria-label="How loud timers ring"><option value="0">At the speaker's volume</option><option value="30">30%</option><option value="50">50%</option><option value="70">70%</option><option value="100">100%</option></select></div>
+            <div class="sound-row" data-kind="reminder"><span>Reminders</span><input type="file" accept="audio/*" aria-label="Your own reminder sound"><button type="button" class="text-button" hidden>Use the alarm's sound</button></div>
+            <div class="sound-row" data-kind="wake"><span>Heard you</span><input type="file" accept="audio/*" aria-label="Your own heard you sound"><button type="button" class="text-button" hidden>Use the built-in chime</button></div>
+            <div class="sound-row" data-kind="done"><span>Done listening</span><input type="file" accept="audio/*" aria-label="Your own done listening sound"><button type="button" class="text-button" hidden>No sound</button></div>
+            <div class="sound-row" data-kind="volume"><span>Volume</span><input type="file" accept="audio/*" aria-label="Your own volume sound"><button type="button" class="text-button" hidden>Use the built-in sound</button></div>
+            <div class="sound-row" data-kind="announce"><span>Announcement</span><input type="file" accept="audio/*" aria-label="Your own announcement sound"><button type="button" class="text-button" hidden>Use the wake chime</button></div>
+            <p class="field-note">MP3, WAV, M4A, Ogg or FLAC under 2 MB. A timer or reminder without its own sound uses the alarm's. A set loudness raises the speaker while it rings, then puts it back. The short sounds (heard you, done listening, volume, announcement) play their first 3 seconds.</p>
+          </fieldset>
           <div class="actions span-2"><button class="primary" type="submit">Save voice settings</button><button id="wake" type="button" class="secondary" aria-pressed="false">Enable offline wake</button><button id="handsfree" type="button" class="secondary" aria-pressed="false">Start realtime listening</button></div>
           <p id="voice-result" class="span-2 field-note" role="status"></p>
         </form>

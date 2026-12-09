@@ -3,9 +3,11 @@ import { effectKinds, MAX_ANIMATION_MS, normalizeAnimation } from '../public/ani
 import { gestureNames, MAX_SEQUENCE_STEPS, morphNames, normalizeGesture, sequenceAnimation, tuneExpression } from '../public/agent-eyes.mjs';
 import { bearer, complete, endpoint, getProvider, groundedSearch, http } from './providers.mjs';
 import { homeSearch, homeSearchOn } from './home-server.mjs';
+import { homeAsk, homeReady } from './home-assistant.mjs';
 import { spokenDuration, spokenWhen } from './quick.mjs';
 import { calculate } from './calc.mjs';
 import { string } from './state.mjs';
+import { languageCode } from './language.mjs';
 
 const str = { type: 'string' }, num = { type: 'number' }, bool = { type: 'boolean' };
 const object = (properties, required = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
@@ -39,7 +41,7 @@ export const toolList = [
   tool('os_morph', 'Play a built-in circular visual. Use set_timer for a real countdown. For volume or brightness, value is a visual percentage (0–100).', { action: oneOf(morphNames), value: num, duration_ms: num }, ['action']),
   tool('list_expressions', 'List built-in and saved eye expressions.'),
   tool('set_timer', 'Set a local countdown timer.', { seconds: num, label: str }, ['seconds']),
-  tool('set_alarm', 'Set an alarm for a local date and time such as 2026-12-06T07:00:00, or a number of seconds from now.', { when: str, seconds: num, label: str }),
+  tool('set_alarm', 'Set an alarm for a local date and time such as 2026-12-06T07:00:00, or a number of seconds from now. For an alarm that repeats, repeat is daily, weekdays, weekends, or day names such as monday,friday, and when is its first time.', { when: str, seconds: num, label: str, repeat: str }),
   tool('set_reminder', 'Set a spoken reminder for a local date and time such as 2026-12-06T07:00:00, or a number of seconds from now.', { when: str, seconds: num, label: str }, ['label']),
   tool('list_alarms', 'List timers, alarms, and reminders.'),
   tool('cancel_alarm', 'Cancel a timer, alarm, or reminder by its id.', { id: num }, ['id']),
@@ -57,6 +59,7 @@ export const toolList = [
   tool('show_steps', 'Show a recipe or a how-to on your screen, one step at a time: the user says next to go on, and you say each step for them. Use it whenever the answer is steps to follow, such as a recipe. title is a few words; steps are short instructions in order, without numbers.', { title: str, steps: { type: 'array', items: str } }, ['steps']),
   tool('set_volume', 'Change your own speaker volume, when asked. level is 0 to 10 ("volume 6" is 6; 0 is silent, 10 the loudest), or change is up or down by one step.', { level: num, change: oneOf(['up', 'down']) }),
   tool('power', 'Turn yourself off or restart, when asked to. This only asks the user to confirm: their yes does it, so say nothing more after it. action is off or restart.', { action: oneOf(['off', 'restart']) }, ['action']),
+  tool('home_control', 'Ask Home Assistant to do or check something in the home, in plain words, the way the user would say it: turn lights or switches on and off, dim, lock, open or close, set the heating, run a scene, or ask whether something is on, open or locked. It returns what Home Assistant said; say that, briefly.', { request: str }, ['request']),
   tool('home_assistant', 'Call a Home Assistant service that has been enabled in settings.', { service: str, entity_id: str }, ['service', 'entity_id']),
   tool('run_webhook', 'Run an explicitly configured HTTP or MQTT webhook by name.', { id: str, message: str }, ['id']),
   tool('capture_vision', 'Ask the user to capture one camera frame. Use only when the user asks you to look.', { question: str }, ['question']),
@@ -117,10 +120,12 @@ const FACE_TOOLS = new Set(['set_expression', 'perform_sequence', 'eye_gesture',
 export function toolsFor(config, local = false) {
   if (local) {
     return toolList.filter((tool) => !FACE_TOOLS.has(tool.name)
+      && (tool.name !== 'home_control' || homeReady(config.home))
       && (tool.name !== 'home_assistant' || Boolean(config.home?.url && config.home?.allowed?.length))
       && (tool.name !== 'run_webhook' || Boolean(config.webhooks?.length)));
   }
-  return config.allow_ai_custom_animations === true ? [...toolList, composeTool] : toolList;
+  const tools = toolList.filter((tool) => tool.name !== 'home_control' || homeReady(config.home));
+  return config.allow_ai_custom_animations === true ? [...tools, composeTool] : tools;
 }
 
 // The same rules, shorter, for the home model (see toolsFor).
@@ -179,11 +184,12 @@ export function toolFits(name, question) {
 }
 
 // Slow tools get a spoken "uhm, let me check" first. If the model calls one without a word, the server says one for it.
-export const SLOW_TOOLS = new Set(['weather', 'web_search', 'home_assistant', 'run_webhook', 'capture_vision', 'play_music']);
+export const SLOW_TOOLS = new Set(['weather', 'web_search', 'home_assistant', 'home_control', 'run_webhook', 'capture_vision', 'play_music']);
 const stalls = {
   weather: ['[[ponder]] Hmm, [[eager]] let me check.', '[[eager]] One sec, checking.', '[[ponder]] Let me see.'],
   web_search: ['[[ponder]] Let me look that up.', '[[eager]] One sec.', '[[ponder]] Hmm, [[eager]] let me check.'],
   home_assistant: ['[[eager]] On it.', '[[eager]] Doing that now.'],
+  home_control: ['[[eager]] On it.', '[[eager]] One sec.'],
   run_webhook: ['[[eager]] Sending that.', '[[eager]] One sec.'],
   capture_vision: ['[[eager]] Let me take a look.', '[[ponder]] Let me see.'],
   play_music: ['[[eager]] Coming right up.', '[[eager]] Ooh, one sec.', '[[ponder]] Let me find something.'],
@@ -197,7 +203,7 @@ export function stallLine(names) {
   return `${lastStall} `;
 }
 
-const WORK_TOOLS = { weather: 'weather', home_assistant: 'home', run_webhook: 'webhook', capture_vision: 'camera' };
+const WORK_TOOLS = { weather: 'weather', home_assistant: 'home', home_control: 'home', run_webhook: 'webhook', capture_vision: 'camera' };
 // The weather result picks the visual: clear skies show sun, rain or storms show rain.
 export function weatherMorph(result) {
   const code = result?.current?.weather_code;
@@ -409,7 +415,7 @@ export function createExecutor(store, emit, requestVision, signal, playMusic = n
         // An alarm's date wins over seconds: the home model sometimes sends both, the seconds worked out wrong.
         const at = name === 'set_timer' ? NaN : localDue(input.when);
         const due = Number.isFinite(at) ? at : Number.isFinite(input.seconds) ? Date.now() + input.seconds * 1000 : localDue(input.when);
-        const item = store.schedule(name.slice(4), input.label, due); emit('alarms_changed', {}); return { scheduled: item };
+        const item = store.schedule(name.slice(4), input.label, due, name === 'set_alarm' ? input.repeat : ''); emit('alarms_changed', {}); return { scheduled: item };
       }
       if (name === 'remember_fact') { const fact = store.remember(input.name, input.value); emit('memory_changed', {}); return fact; }
       if (name === 'recall_memory') return { facts: store.memory(input.query) };
@@ -457,6 +463,11 @@ export function createExecutor(store, emit, requestVision, signal, playMusic = n
       return result;
     }
     if (name === 'home_assistant') return await homeCall(store.config.home, input, actionSignal);
+    if (name === 'home_control') {
+      if (!homeReady(store.config.home)) return { error: 'Home Assistant is not set up. It is set up in Settings, Home Assistant.' };
+      const answer = await homeAsk(store.config.home, string(input.request, 300), actionSignal, languageCode(store.config));
+      return answer.done ? { said: answer.speech || 'Done.' } : { error: `Home Assistant did not understand that${answer.speech ? `: ${answer.speech}` : '.'}` };
+    }
     if (name === 'run_webhook') return await webhook(store.config, input, actionSignal);
     const provider = getProvider(store.config);
     if (provider.name === 'demo') return { error: 'The local demo has no vision model.' };

@@ -42,11 +42,39 @@ export class AudioIO {
   idleSoon() {
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      if (this.context?.state === 'running' && !this.stream && !this.opening && !this.sources.size && !this.pending) {
+      if (this.context?.state === 'running' && !this.stream && !this.opening && !this.sources.size && !this.pending && !this.holds) {
         void this.context.suspend().catch(() => {});
       }
     }, 1500);
   }
+
+  // Something long that plays through this context (sleep sounds): hold(true) keeps it awake, hold(false) lets it sleep.
+  hold(on) { this.holds = Math.max(0, (this.holds || 0) + (on ? 1 : -1)); if (!this.holds) this.idleSoon(); }
+
+  // Your own short sounds (settings: wake, volume, done, announce), decoded ahead so they play at once. useSound(kind,
+  // url) loads one (no url: back to the built-in); playOwn(kind) plays it, at most 3 s, and says whether there was one.
+  async useSound(kind, url) {
+    this.own ??= {};
+    if (!url) { delete this.own[kind]; return; }
+    await this.init();
+    try { this.own[kind] = await this.context.decodeAudioData(await (await fetch(url)).arrayBuffer()); }
+    catch { delete this.own[kind]; }
+    this.idleSoon();
+  }
+  playOwn(kind, level = 1) {
+    const buffer = this.own?.[kind];
+    if (!buffer || !this.context) return false;
+    const source = this.context.createBufferSource(), mix = this.context.createGain();
+    source.buffer = buffer; mix.gain.value = level; source.connect(mix).connect(this.gain);
+    source.onended = () => { source.disconnect(); mix.disconnect(); this.idleSoon(); };
+    if (this.context.state === 'suspended') void this.context.resume().catch(() => {});
+    source.start(this.context.currentTime + .01, 0, Math.min(buffer.duration, 3));
+    return true;
+  }
+  // Before an announcement (Home Assistant's Announce): your own sound, else the wake chime.
+  async announceSound() { if (!this.playOwn('announce')) await this.chime(); }
+  // When it stops listening: your own sound only (there is no built-in one).
+  done() { this.playOwn('done'); }
 
   // The volume boop: one short, soft, round tone at the new level, so you hear how loud jaxels now is.
   // Two sines an octave apart with a quick rise and a gentle fall; synthesized here, no sound file.
@@ -54,6 +82,7 @@ export class AudioIO {
     const now = performance.now();
     if (now - (this.lastBoop || 0) < 110) return;
     this.lastBoop = now;
+    if (this.playOwn('volume', .6)) return;
     await this.init();
     const context = this.context, at = context.currentTime + .012, out = context.createGain();
     out.gain.setValueAtTime(0, at);
@@ -73,6 +102,7 @@ export class AudioIO {
   // The wake chime: two quick, soft, rising notes when jaxels hears its wake phrase, so you know it is listening.
   // Synthesized here like the boop; about a quarter of a second.
   async chime() {
+    if (this.playOwn('wake')) return;
     await this.init();
     const context = this.context, at = context.currentTime + .012, out = context.createGain();
     out.connect(this.gain);
@@ -251,8 +281,13 @@ export class AudioIO {
       if (!window.speechSynthesis || !text) { resolve(); return; }
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.volume = this.volume;
-      const voices = window.speechSynthesis.getVoices();
-      const local = voices.find((voice) => voice.localService && voice.default) || voices.find((voice) => voice.localService);
+      // The reply language (settings; app.mjs sets audio.language): a voice for it when there is one.
+      const lang = typeof this.language === 'function' ? this.language() : '';
+      if (lang) utterance.lang = lang;
+      const voices = window.speechSynthesis.getVoices(), base = (lang || 'en').toLowerCase().split('-')[0];
+      const speaks = (voice) => !lang || base === 'en' || String(voice.lang || '').toLowerCase().startsWith(base);
+      const local = voices.find((voice) => voice.localService && voice.default && speaks(voice)) || voices.find((voice) => voice.localService && speaks(voice))
+        || (base === 'en' ? null : voices.find(speaks));
       if (local) utterance.voice = local;
       const marks = speechMarks(text), epoch = this.epoch;
       // bounded: the voice reports its words, so only those move the reactions on. Voices that report none fall back
@@ -283,14 +318,20 @@ export class AudioIO {
     });
   }
 
-  async tone(kind = 'alarm') {
+  /** A short tone: 'alarm' (four notes), 'timer-ring' (three), otherwise two. level 0 to 1 scales it (an alarm's soft start). */
+  async tone(kind = 'alarm', level = 1) {
     await this.init();
-    const notes = kind === 'alarm' ? [660, 880, 660, 880] : [523, 784];
+    const notes = kind === 'alarm' ? [660, 880, 660, 880] : kind === 'timer-ring' ? [784, 988, 784] : [523, 784];
+    const peak = .17 * Math.max(.05, Math.min(1, level));
     const now = this.context.currentTime;
+    // Like the boop and the chime, the last note lets the context sleep (idleSoon): without it the Spot's speaker
+    // output stayed open after every alarm and timer (measured Dec 9: output thread out of standby after Stop).
+    let left = notes.length;
     notes.forEach((hz, i) => {
       const wave = this.context.createOscillator(), gain = this.context.createGain(), start = now + i * .20;
-      wave.frequency.value = hz; gain.gain.setValueAtTime(.002, start); gain.gain.exponentialRampToValueAtTime(.17, start + .025);
+      wave.frequency.value = hz; gain.gain.setValueAtTime(.002, start); gain.gain.exponentialRampToValueAtTime(peak, start + .025);
       gain.gain.exponentialRampToValueAtTime(.002, start + .16); wave.connect(gain); gain.connect(this.gain); wave.start(start); wave.stop(start + .17);
+      wave.onended = () => { wave.disconnect(); gain.disconnect(); if (--left === 0) this.idleSoon(); };
     });
   }
 }

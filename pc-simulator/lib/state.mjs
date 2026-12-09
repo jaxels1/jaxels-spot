@@ -3,6 +3,8 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { builtins, clamp, expressionName } from '../public/eye-dsl.mjs';
 import { normalizeAnimation } from '../public/animation-dsl.mjs';
+import { homeUrl } from './home-assistant.mjs';
+import { nextDue, tidyRepeat } from './alarms.mjs';
 
 export const defaults = {
   provider: 'demo', mode: 'modular', personality: 'Be concise, curious, and friendly. You are the jaxels desk companion.',
@@ -19,13 +21,41 @@ export const defaults = {
   offline: { python: 'python', model: '' },
   search: { service: 'auto', key: '', model: 'gemini-3.5-flash-lite' },
   home: { url: '', key: '', transport: 'rest', allowed: [] },
-  // The home server jaxels switches to when the cloud is unreachable or out of quota (see lib/home-server.mjs).
-  homeServer: { use: 'auto', url: '', chatModel: 'granite4:tiny-h', speechModel: 'Systran/faster-whisper-base.en', voice: 'speaches-ai/piper-en_US-ryan-medium' },
-  // Where the internet comes from (lib/internet.mjs): auto, home (the home network) or relay (a computer on USB).
-  internet: { use: 'auto', relay: 'http://127.0.0.1:3128' },
+  // Spotify Connect (lib/spotify.mjs): the Spot in the Spotify app, by this name.
+  spotify: { on: true, name: 'Jaxels' },
+  // AirPlay (lib/airplay.mjs): the Spot in iPhones' and Macs' speaker lists, by the same name.
+  airplay: { on: true },
+  // Glance screens (lib/glance.mjs): the town for the weather and rain map (blank: Home Assistant's home location), and
+  // degrees: auto (Fahrenheit in the US and a few others), c or f.
+  weather: { place: '', units: 'auto' },
+  // How loud an alarm or timer rings (public/ring.mjs): 0 the speaker's volume, else that percent while it rings
+  // (an alarm set to 70 wakes you even if the speaker was turned down to 10 last night).
+  ring: { alarm: 0, timer: 0 },
+  // The baby monitor (server.mjs /api/monitor): off until turned on; then a paired phone can listen to the room.
+  monitor: { on: false },
+  // The morning briefing (lib/morning.mjs) after an alarm and on "good morning".
+  morning: { briefing: true },
+  // Routines taught by voice (lib/routines.mjs): [{ phrase, steps }].
+  routines: [],
+  // The Spot's wake words (lib/wake-words.mjs): up to two; the second can use the home server or the cloud.
+  wakeWords: { words: [], second: 'same' },
+  // Home Assistant over MQTT (lib/ha-mqtt.mjs): the broker Home Assistant uses, as mqtt://host:1883 (key: its password).
+  mqtt: { url: '', username: '', key: '' },
+  // The home server (see lib/home-server.mjs): cloud, never used for the assistant; local, always. auto, the older
+  // default (the cloud, with the home server as its voice and backup), is still understood.
+  homeServer: { use: 'cloud', url: '', chatModel: 'granite4:tiny-h', speechModel: 'Systran/faster-whisper-base.en', voice: 'speaches-ai/piper-en_US-ryan-medium' },
+  // Where the internet comes from (lib/internet.mjs): home (the Spot's own Wi-Fi; Independent in settings) or relay (a
+  // computer on USB). auto, the older default, is still understood.
+  internet: { use: 'home', relay: 'http://127.0.0.1:3128' },
   // The music player screen (public/player-view.mjs): default, the square cover; vinyl, a spinning record (vinyl-view.mjs)
   // whose backlight follows the music when reactive is on.
   player: { style: 'default', reactive: true },
+  // Bedtime (public/bedtime.mjs): from start to end the Spot goes dark while nothing is going on, with the screen fully
+  // off (screen 'off'; 'dark' keeps it on, black, at its lowest level). A tap shows the time for a moment; the wake word,
+  // alarms and music work as by day. On by default: a dark room was what a reviewer's comparison of these devices turned on.
+  bedtime: { on: true, start: '22:00', end: '07:00', screen: 'off', clock: 'eyes', level: 'auto' },
+  // How readily the wake word wakes jaxels (WakeWord.java): low, normal or high.
+  wakeSensitivity: 'normal',
   webhooks: [],
 };
 
@@ -56,6 +86,11 @@ function redact(value) {
   return copy;
 }
 
+// Your own sounds: alarms, timers and reminders ring with them; the others replace jaxels' short sounds (public/audio.mjs):
+// wake (it heard its name), volume (the volume changed), done (it stopped listening), announce (before an announcement).
+export const SOUND_KINDS = ['alarm', 'timer', 'reminder', 'wake', 'volume', 'done', 'announce'];
+const soundKind = (kind) => { if (!SOUND_KINDS.includes(kind)) throw new Error(`Sounds are for ${SOUND_KINDS.join(', ')}.`); return kind; };
+
 export function openStore(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(directory, 'jaxels.sqlite'));
@@ -64,12 +99,21 @@ export function openStore(directory) {
     CREATE TABLE IF NOT EXISTS expression (name TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS memory (name TEXT PRIMARY KEY, value TEXT NOT NULL, edited_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS alarm_sound (id INTEGER PRIMARY KEY CHECK(id = 1), mime TEXT NOT NULL, data BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS sound (kind TEXT PRIMARY KEY CHECK(kind IN ('alarm', 'timer', 'reminder')), mime TEXT NOT NULL, data BLOB NOT NULL);
+    -- Your own sounds, every kind (SOUND_KINDS); checked in code so a new kind needs no new table.
+    CREATE TABLE IF NOT EXISTS sounds (kind TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL);
+    -- The one custom sound of before Dec 9 2026 becomes the alarm's; the first table of Dec 9 moves over.
+    INSERT OR IGNORE INTO sounds (kind, mime, data) SELECT 'alarm', mime, data FROM alarm_sound;
+    INSERT OR IGNORE INTO sounds (kind, mime, data) SELECT kind, mime, data FROM sound;
+    DELETE FROM alarm_sound; DELETE FROM sound;
     CREATE TABLE IF NOT EXISTS alarm (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, label TEXT NOT NULL,
       due INTEGER NOT NULL, fired INTEGER NOT NULL DEFAULT 0);
   `);
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
+  // Repeating alarms (lib/alarms.mjs): added after the first installs, so older data gets the column here.
+  try { db.exec("ALTER TABLE alarm ADD COLUMN repeat TEXT NOT NULL DEFAULT ''"); } catch {}
   const stored = get('SELECT value FROM settings LIMIT 1');
   let config = mergeKnown(structuredClone(defaults), stored ? JSON.parse(stored.value) : {});
   return {
@@ -93,11 +137,33 @@ export function openStore(directory) {
       // The home server is one address on this network; blank fields fall back to the defaults.
       if (next.homeServer.url && !/^(https?:\/\/)?[\w.-]+(:\d+)?\/?$/i.test(next.homeServer.url)) throw new Error('Enter the home server as an address like 192.168.1.20.');
       for (const field of ['chatModel', 'speechModel', 'voice']) next.homeServer[field] ||= defaults.homeServer[field];
-      // auto: the cloud while it works, the home server when it does not; local: always the home server; cloud: never.
-      if (!['auto', 'local', 'cloud'].includes(next.homeServer.use)) next.homeServer.use = 'auto';
-      if (!['auto', 'home', 'relay'].includes(next.internet.use)) next.internet.use = 'auto';
+      // An unknown choice keeps the one before.
+      if (!['auto', 'local', 'cloud'].includes(next.homeServer.use)) next.homeServer.use = config.homeServer.use;
+      if (!['auto', 'home', 'relay'].includes(next.internet.use)) next.internet.use = config.internet.use;
       if (!['default', 'vinyl'].includes(next.player.style)) next.player.style = 'default';
+      const clock = (value, fallback) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? value : fallback;
+      next.bedtime.start = clock(next.bedtime.start, config.bedtime.start); next.bedtime.end = clock(next.bedtime.end, config.bedtime.end);
+      if (!['off', 'dark', 'clock'].includes(next.bedtime.screen)) next.bedtime.screen = config.bedtime.screen;
+      if (!['eyes', 'red', 'moon', 'hands'].includes(next.bedtime.clock)) next.bedtime.clock = config.bedtime.clock || 'eyes';
+      // The night clock's brightness: 'auto' or a step '1' to '10' (text, like the default).
+      if (!/^(auto|[1-9]|10)$/.test(String(next.bedtime.level))) next.bedtime.level = config.bedtime.level ?? 'auto';
+      if (!['low', 'normal', 'high'].includes(next.wakeSensitivity)) next.wakeSensitivity = config.wakeSensitivity;
+      next.weather.place = string(next.weather.place, 80).replace(/[^\p{L}\p{N} ,.'’-]+/gu, '').trim();
+      if (!['auto', 'c', 'f'].includes(next.weather.units)) next.weather.units = config.weather?.units || 'auto';
+      for (const kind of ['alarm', 'timer']) { const n = Math.round(Number(next.ring[kind])); next.ring[kind] = n >= 10 && n <= 100 ? n : 0; }
+      next.mqtt.url = string(next.mqtt.url, 200).trim();
+      next.wakeWords.words = [...new Set(next.wakeWords.words.filter((word) => typeof word === 'string' && /^[a-z_0-9]{2,20}$/.test(word)))].slice(0, 2);
+      if (!['same', 'local', 'cloud'].includes(next.wakeWords.second)) next.wakeWords.second = 'same';
+      next.routines = next.routines.filter((r) => record(r) && Array.isArray(r.steps))
+        .map((r) => ({ phrase: string(r.phrase, 60).toLowerCase(), steps: r.steps.map((step) => string(step, 200)).filter(Boolean).slice(0, 8) }))
+        .filter((r) => r.phrase && r.steps.length);
+      if (next.mqtt.url && !/^mqtts?:\/\/[\w.-]+(:\d{1,5})?\/?$/i.test(next.mqtt.url)) throw new Error('Enter the MQTT broker as an address like mqtt://192.168.1.5:1883.');
+      // A blank password keeps the one saved (the settings page never gets it back), unless clearKey asks to remove it.
+      if (input?.mqtt && !input.mqtt.key && !input.mqtt.clearKey) next.mqtt.key = config.mqtt?.key || '';
+      next.spotify.name = next.spotify.name.replace(/[^\p{L}\p{N} '’._-]+/gu, '').trim().slice(0, 40) || config.spotify.name || defaults.spotify.name;
       if (!/^http:\/\/[\w.-]+:\d{1,5}$/.test(next.internet.relay)) next.internet.relay = defaults.internet.relay;
+      // Home Assistant as typed ("homeassistant.local") made whole: http and port 8123 (lib/home-assistant.mjs).
+      if (next.home.url) { next.home.url = homeUrl(next.home.url); if (!next.home.url) throw new Error('Enter Home Assistant as an address like homeassistant.local or 192.168.1.20:8123.'); }
       next.home.allowed = next.home.allowed.map((entry) => string(entry, 96)).filter((entry) => /^[a-z_]+\.[a-z_]+$/.test(entry));
       run('INSERT INTO settings(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', JSON.stringify(next));
       config = next;
@@ -131,24 +197,36 @@ export function openStore(directory) {
     },
     forget(name) { return run('DELETE FROM memory WHERE name=?', string(name, 80)).changes > 0; },
     alarms() { return all('SELECT * FROM alarm ORDER BY fired ASC,due ASC LIMIT 100'); },
-    schedule(kind, label, due) {
+    schedule(kind, label, due, repeat = '') {
       if (!['timer', 'alarm', 'reminder'].includes(kind) || !Number.isFinite(due) || due < Date.now() || due > Date.now() + 366*864e5) {
         throw new Error('Choose a future time within the next year.');
       }
-      const id = Number(run('INSERT INTO alarm(kind,label,due) VALUES(?,?,?)', kind, string(label, 160) || kind, Math.round(due)).lastInsertRowid);
+      const every = kind === 'alarm' ? tidyRepeat(repeat) : '';
+      const id = Number(run('INSERT INTO alarm(kind,label,due,repeat) VALUES(?,?,?,?)', kind, string(label, 160) || kind, Math.round(due), every).lastInsertRowid);
       return get('SELECT * FROM alarm WHERE id=?', id);
     },
     removeAlarm(id) { return run('DELETE FROM alarm WHERE id=?', Number(id)).changes > 0; },
-    takeDue(now) { return all('UPDATE alarm SET fired=1 WHERE fired=0 AND due<=? RETURNING id,kind,label,due', now); },
-    hasSound() { return Boolean(get('SELECT id FROM alarm_sound LIMIT 1')); },
-    sound() { return get('SELECT mime,data FROM alarm_sound LIMIT 1'); },
-    saveSound(mime, data) {
+    /** The timers, alarms and reminders due now, marked as fired; a repeating alarm is set again for its next day. */
+    takeDue(now) {
+      const due = all('UPDATE alarm SET fired=1 WHERE fired=0 AND due<=? RETURNING id,kind,label,due,repeat', now);
+      for (const item of due) {
+        if (!item.repeat) continue;
+        const at = new Date(item.due), next = nextDue(item.repeat, at.getHours(), at.getMinutes(), Math.max(now, item.due));
+        if (Number.isFinite(next)) run('UPDATE alarm SET due=?, fired=0 WHERE id=?', next, item.id);
+      }
+      return due;
+    },
+    // Your own sounds: one each for alarms, timers and reminders (a timer or reminder without its own uses the alarm's).
+    sounds() { return all('SELECT kind FROM sounds ORDER BY kind').map((row) => row.kind); },
+    hasSound(kind = 'alarm') { return Boolean(get('SELECT kind FROM sounds WHERE kind=?', soundKind(kind))); },
+    sound(kind = 'alarm') { return get('SELECT mime,data FROM sounds WHERE kind=?', soundKind(kind)); },
+    saveSound(mime, data, kind = 'alarm') {
       if (!/^audio\/(mpeg|mp3|mp4|aac|ogg|wav|x-wav|webm|flac|x-flac|x-m4a)$/i.test(mime) || data.length < 32 || data.length > 2_000_000) {
         throw new Error('Choose an MP3, WAV, M4A, Ogg, WebM, or FLAC file under 2 MB.');
       }
-      run('INSERT INTO alarm_sound VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET mime=excluded.mime,data=excluded.data', mime, data);
+      run('INSERT INTO sounds VALUES(?,?,?) ON CONFLICT(kind) DO UPDATE SET mime=excluded.mime,data=excluded.data', soundKind(kind), mime, data);
     },
-    removeSound() { run('DELETE FROM alarm_sound WHERE id=1'); },
+    removeSound(kind = 'alarm') { run('DELETE FROM sounds WHERE kind=?', soundKind(kind)); },
     close() { db.close(); },
   };
 }

@@ -20,6 +20,10 @@ const RESTART = /^(?:restart|reboot)(?: yourself| the spot| jaxels| the device)?
 const YES = /^(?:yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|confirm|please|yes please|yes do it|i'm sure|im sure|shut down|turn off|power off|restart|reboot)(?: please| do it| now| go ahead)?$/;
 const NO = /^(?:no|nope|nah|cancel|don't|dont|never mind|nevermind|stop|wait|no thanks|not now|stay on)\b/;
 
+// Bedtime (public/bedtime.mjs) by voice: dark now until morning, or the day back.
+const NIGHT = /^(?:good ?night|nighty night|night night|(?:i'm|im|i am) going to (?:bed|sleep)|(?:go|time) to (?:bed|sleep)|(?:turn|switch) (?:off )?(?:the |your )?(?:screen|display)(?: off)?|(?:screen|display) off|lights out|bedtime|go dark)(?: now| please| jaxels| computer)*$/;
+const MORNING = /^(?:good ?morning|(?:turn|switch) (?:on )?(?:the |your )?(?:screen|display)(?: on)?|(?:screen|display) on|wake up|rise and shine)(?: now| please| jaxels| computer)*$/;
+
 const level = (percent) => Math.round(percent / 10);
 function number(word) {
   if (/^\d+$/.test(word)) return Number(word);
@@ -38,6 +42,8 @@ export function deviceCommand(text, { volume, pending = null } = {}) {
     if (YES.test(said)) return { device: { power: pending }, reply: pending === 'off' ? 'Okay, shutting down. Bye!' : 'Okay, restarting. Back in a minute.' };
     if (NO.test(said)) return { reply: "Okay, I'll stay on." };
   }
+  if (NIGHT.test(said)) return { device: { bedtime: 'night' }, reply: "[[sleepy]] Goodnight. I'll still hear you if you need me." };
+  if (MORNING.test(said)) return { device: { bedtime: 'morning' }, reply: /morning/.test(said) ? '[[happy]] Good morning!' : '[[nod]] Screen on.' };
   if (OFF.test(said)) return { confirm: 'off', reply: '[[curious]] Shut down? Say yes to turn me off.' };
   if (RESTART.test(said)) return { confirm: 'restart', reply: '[[curious]] Restart? Say yes to restart me.' };
   if (ASK.test(said)) return { reply: `The volume is ${level(now)}.` };

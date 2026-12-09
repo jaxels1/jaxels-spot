@@ -5,6 +5,9 @@ import { base64 } from './audio.mjs';
 const $ = (id) => document.getElementById(id);
 const value = (id) => $(id).value;
 const options = (items) => items.map(([id, label]) => new Option(label, id));
+/** The checked choice of a group of radio buttons (the Wi-Fi and Assistant switches), or ''. */
+const chosen = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value || '';
+function choose(name, setting) { document.querySelectorAll(`input[name="${name}"]`).forEach((input) => { input.checked = input.value === setting; }); }
 const providers = { demo: 'Local demo', openai: 'OpenAI', gemini: 'Google Gemini', anthropic: 'Anthropic', ollama: 'Ollama', custom: 'Custom' };
 
 export function installCompanion({ state, api, note, log, audio, onExpression, stopVoice, toggleWake, toggleHandsFree, onTimer }) {
@@ -18,6 +21,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
       $(tab.getAttribute('aria-controls')).hidden = !active;
       if (active && focus) tab.focus();
     }
+    if (name === 'connections' && state.settings && $('wifi-own') && !$('wifi-own').hidden) void findNetworks();
   }
 
   tabs.forEach((tab, index) => {
@@ -64,9 +68,9 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   }
 
   async function save(input) {
-    const { settings } = await api('settings', input);
-    state.settings = settings;
-    stopVoice(); showConnection();
+    const { settings, setup } = await api('settings', input);
+    state.settings = settings; if (setup) state.setup = setup;
+    stopVoice(); showConnection(); showAssistant();
   }
 
   async function saveConnection(clearKey = false) {
@@ -114,24 +118,234 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   action($('clear-key'), async () => { await saveConnection(true); note('Stored key removed.', false, 'connection-result'); }, 'connection-result');
 
   // The home server: one address; the models have defaults, so most people only enter the address.
-  const saveHomeServer = () => save({ homeServer: { use: value('home-server-use'), url: value('home-server-url'), voice: value('home-server-voice'),
+  const saveHomeServer = () => save({ homeServer: { url: value('home-server-url'), voice: value('home-server-voice'),
     chatModel: value('home-server-chat'), speechModel: value('home-server-speech') } });
   form('home-server-form', async () => { await saveHomeServer(); note('Home server saved.', false, 'home-server-result'); }, 'home-server-result');
-  // The Auto / Local / Cloud switch takes effect as soon as it changes, like a switch.
-  $('home-server-use').addEventListener('change', async () => {
+
+  // ---- Assistant: Cloud or Local (lib/setup.mjs) ------------------------------------------------------------------
+  // One choice fills in thinking, hearing and voice together. Picking a side that is already set up switches at once;
+  // otherwise its form asks for what is missing (a key, or the home server), then Save and test.
+  const SERVICES = {
+    gemini: { key: 'https://aistudio.google.com/apikey', note: 'Free from Google AI Studio.', voices: ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr'] },
+    openai: { key: 'https://platform.openai.com/api-keys', note: 'From your OpenAI account.', voices: ['marin', 'cedar', 'alloy', 'ash', 'coral', 'echo', 'sage', 'shimmer', 'verse'] },
+  };
+  const fill = (id, items, selected, empty) => {
+    $(id).replaceChildren(...(items.length ? items : [{ id: '', label: empty }]).map((item) => new Option(item.label ? `${item.id ? `${item.id} · ` : ''}${item.label}` : item.id, item.id)));
+    if (items.some((item) => item.id === selected)) $(id).value = selected;
+    else { const best = items.find((item) => item.recommended); if (best) $(id).value = best.id; }
+  };
+  const voices = (id, list, selected) => fill(id, list.map((name) => ({ id: name, label: '' })), selected, 'Default');
+  function setupNow() { return state.setup || {}; }
+  function showSide(side) {
+    $('cloud-setup').hidden = side !== 'cloud'; $('local-setup').hidden = side !== 'local';
+  }
+  function showService() {
+    const service = chosen('cloud-service') || 'gemini', info = SERVICES[service];
+    $('cloud-key-link').href = info.key; $('cloud-key-link').textContent = service === 'gemini' ? 'Get a free key' : 'Get a key';
+    const saved = state.settings.providers[service]?.hasKey;
+    $('cloud-key').placeholder = saved ? 'Saved. Paste a new one to change it.' : 'Paste your key';
+    $('cloud-key-note').textContent = info.note;
+    // The voices need no key to list: the choice is there before the key is.
+    if (!$('cloud-voice').options.length) voices('cloud-voice', info.voices, state.settings.tts.voice);
+  }
+  function showAssistant() {
+    const setup = setupNow(), use = state.settings?.homeServer?.use || 'cloud';
+    choose('home-server-use', use === 'auto' ? '' : use);
+    showSide(use === 'local' ? 'local' : 'cloud');
+    choose('cloud-service', setup.service || 'gemini'); showService();
+    $('local-server').value = setup.server || '';
+    $('setup-banner').hidden = !setup.needed;
+    const said = setup.needed ? (use === 'local' ? 'Enter the home server, or tap Find it.' : 'Pick a service and paste its key.')
+      : use === 'local' ? `Local: the home server thinks (${setup.localModel}), hears and speaks. Nothing you say goes to the cloud.`
+      : use === 'auto' ? 'Now: Auto, the older choice (the cloud answers, the home server speaks and is the backup). Pick Cloud or Local.'
+      : setup.custom ? `Cloud: set by hand under Advanced (${state.settings.provider}).`
+      : `Cloud: ${setup.service === 'openai' ? 'OpenAI' : 'Google Gemini'} (${setup.model}) thinks, hears and speaks. The home server is not used.`;
+    note(said, false, 'assistant-result');
+  }
+  async function applySetup(input) {
+    const result = await api('setup', input);
+    state.settings = result.settings; state.setup = result.setup;
+    stopVoice(); showConnection(); showAssistant(); fillAdvanced();
+    void checkEverything();
+  }
+  document.querySelectorAll('input[name="home-server-use"]').forEach((input) => input.addEventListener('change', async () => {
+    const side = chosen('home-server-use');
+    showSide(side);
+    const setup = setupNow();
+    // Ready already: switch now. Cloud is ready with a saved key for the chosen service; Local with an address.
+    const ready = side === 'local' ? Boolean(setup.server) : Boolean(state.settings.providers[chosen('cloud-service') || 'gemini']?.hasKey);
+    if (!ready) {
+      note(side === 'local' ? 'Enter the home server, or tap Find it, then Save and test.' : 'Pick a service and paste its key, then Save and test.', false, 'assistant-result');
+      if (side === 'local') void findServer(true); else $('cloud-key').focus();
+      return;
+    }
+    try { await applySetup(side === 'local' ? { assistant: 'local' } : { assistant: 'cloud', service: chosen('cloud-service') || 'gemini' }); }
+    catch (error) { note(error.message, true, 'assistant-result'); }
+  }));
+  document.querySelectorAll('input[name="cloud-service"]').forEach((input) => input.addEventListener('change', () => {
+    showService(); $('cloud-key').value = '';
+    $('cloud-model').replaceChildren(new Option('Paste the key to see models', '')); $('cloud-voice').replaceChildren();
+    if (state.settings.providers[chosen('cloud-service')]?.hasKey) void loadCloudModels();
+  }));
+  async function loadCloudModels() {
+    const service = chosen('cloud-service') || 'gemini';
+    note('Checking the key…', false, 'assistant-result');
     try {
-      await save({ homeServer: { use: value('home-server-use') } });
-      const said = { auto: 'Auto: the cloud thinks, the home server speaks and is the backup.', local: 'Local: every turn uses the home server.', cloud: 'Cloud: the home server is not used.' };
-      note(said[value('home-server-use')], false, 'home-server-result');
-    } catch (error) { note(error.message, true, 'home-server-result'); }
-  });
-  // Auto / Home / Relay takes effect at once; what is in use shows below it (showInternet, also on every change).
-  $('internet-use').addEventListener('change', async () => {
+      const { models, voices: list } = await api('setup/models', { assistant: 'cloud', service, key: value('cloud-key') });
+      fill('cloud-model', models, state.settings.providers[service]?.model, 'No models');
+      voices('cloud-voice', list, state.settings.tts.voice);
+      note(`Key works. ${models.length} ${models.length === 1 ? 'model' : 'models'} to choose from.`, false, 'assistant-result');
+    } catch (error) { note(error.message, true, 'assistant-result'); }
+  }
+  let keyTimer = 0;
+  $('cloud-key').addEventListener('input', () => { clearTimeout(keyTimer); if (value('cloud-key').trim().length > 20) keyTimer = setTimeout(loadCloudModels, 500); });
+  form('cloud-setup', async () => {
+    note('Saving…', false, 'assistant-result');
+    await applySetup({ assistant: 'cloud', service: chosen('cloud-service') || 'gemini', key: value('cloud-key'), model: value('cloud-model'), voice: value('cloud-voice') });
+    $('cloud-key').value = '';
+  }, 'assistant-result');
+
+  // The home server: found on this network (lib/setup.mjs discover), then its models and voices.
+  async function findServer(quiet = false) {
+    if (value('local-server').trim()) { await loadLocalModels(); return; }
+    note('Looking for the home server on this network (about 15 seconds)…', false, 'assistant-result');
+    $('local-find').disabled = true;
+    try {
+      const { servers } = await api('setup/discover');
+      if (!servers.length) { note('No home server answered on this network. Is it on, and on the same Wi-Fi as the Spot? You can type its address.', !quiet, 'assistant-result'); return; }
+      $('local-server').value = servers[0].address;
+      const parts = Object.entries(servers[0].parts).filter(([, on]) => on).map(([part]) => ({ chat: 'thinking', stt: 'hearing', tts: 'voice', search: 'search', music: 'music' })[part]);
+      note(`Found ${servers[0].address}: ${parts.join(', ')}.${servers.length > 1 ? ` (${servers.length - 1} more found.)` : ''}`, false, 'assistant-result');
+      await loadLocalModels(true);
+    } catch (error) { note(error.message, true, 'assistant-result'); }
+    finally { $('local-find').disabled = false; }
+  }
+  async function loadLocalModels(keepNote = false) {
+    try {
+      const { models, voices: list } = await api('setup/models', { assistant: 'local', server: value('local-server') });
+      fill('local-model', models.map((model) => ({ ...model, label: `${model.size ? `${model.size}, ` : ''}${model.label}` })), state.settings.homeServer.chatModel, 'No models on this server');
+      voices('local-voice', list, state.settings.homeServer.voice);
+      if (!keepNote) note(`${models.length} ${models.length === 1 ? 'model' : 'models'} on the home server.`, false, 'assistant-result');
+    } catch (error) { note(`The home server did not answer: ${error.message}`, true, 'assistant-result'); }
+  }
+  $('local-find').onclick = () => { $('local-server').value = ''; void findServer(); };
+  $('local-server').addEventListener('change', () => { void loadLocalModels(); });
+  form('local-setup', async () => {
+    note('Saving…', false, 'assistant-result');
+    await applySetup({ assistant: 'local', server: value('local-server'), model: value('local-model'), voice: value('local-voice') });
+  }, 'assistant-result');
+
+  // ---- Check: every part, the way a spoken question uses it (nothing is played) -------------------------------------
+  const PARTS = { setup: 'Setup', internet: 'Internet', brain: 'Thinking', ears: 'Hearing', voice: 'Voice', search: 'Search', music: 'Music' };
+  let checking = false;
+  async function checkEverything() {
+    if (checking) return; checking = true; $('check-all').disabled = true;
+    $('check-list').replaceChildren(Object.assign(document.createElement('li'), { textContent: 'Testing…' }));
+    try {
+      const { parts } = await api('setup/check', {});
+      $('check-list').replaceChildren(...Object.entries(parts).map(([part, result]) => {
+        const row = document.createElement('li'), mark = document.createElement('span'), name = document.createElement('span'), what = document.createElement('span');
+        row.className = result.ok ? 'ok' : 'bad'; mark.className = 'mark'; mark.textContent = result.ok ? '✓' : '✗';
+        mark.setAttribute('aria-label', result.ok ? 'working' : 'not working');
+        name.textContent = PARTS[part] || part; what.className = 'what';
+        what.textContent = [result.note, result.ok && result.ms ? `${(result.ms / 1000).toFixed(1)} s` : ''].filter(Boolean).join(' · ') || 'Working';
+        row.append(mark, name, what); return row;
+      }));
+    } catch (error) { $('check-list').replaceChildren(Object.assign(document.createElement('li'), { textContent: error.message })); }
+    finally { checking = false; $('check-all').disabled = false; }
+  }
+  $('check-all').onclick = () => { void checkEverything(); };
+
+  /** The Advanced forms show the detailed settings as they are now. */
+  function fillAdvanced() {
+    const c = state.settings;
+    $('provider').value = c.provider; $('mode').value = c.mode; showProvider(c.provider);
+    for (const [id, setting] of Object.entries({ 'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel, 'home-server-speech': c.homeServer.speechModel,
+      'stt-service': c.stt.service, 'stt-model': c.stt.model, 'stt-url': c.stt.url, 'tts-service': c.tts.service, 'tts-model': c.tts.model, 'tts-url': c.tts.url, 'tts-voice': c.tts.voice })) $(id).value = setting;
+    showSpeechFields();
+  }
+
+  // Wi-Fi: Independent (the Spot's own Wi-Fi, picked below) or Relay (a computer on USB). Saved as soon as it is picked;
+  // what is in use shows below it (showInternet, also on every change from the brain).
+  function showWifiChoice() {
+    const relay = state.settings?.internet?.use === 'relay';
+    choose('internet-use', state.settings?.internet?.use || 'home');
+    $('wifi-own').hidden = relay; $('wifi-relay').hidden = !relay;
+  }
+  document.querySelectorAll('input[name="internet-use"]').forEach((input) => input.addEventListener('change', async () => {
     // 'Checking' first: what is used then arrives from the brain (showInternet), possibly before save() returns.
-    try { note('Checking the internet…', false, 'internet-result'); await save({ internet: { use: value('internet-use') } }); }
-    catch (error) { note(error.message, true, 'internet-result'); }
-  });
-  $('internet-form').addEventListener('submit', (event) => event.preventDefault());
+    try {
+      note('Checking the internet…', false, 'internet-result');
+      await save({ internet: { use: chosen('internet-use') } });
+      showWifiChoice();
+      if (!$('wifi-own').hidden) void findNetworks();
+    } catch (error) { note(error.message, true, 'internet-result'); }
+  }));
+
+  // The Spot's Wi-Fi networks (WifiPicker.java on the Spot, through the brain). A tap on one opens Join below the list.
+  let wifiTimer = 0;
+  function bars(count) {
+    const box = document.createElement('span'); box.className = 'bars'; box.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 4; i++) { const bar = document.createElement('i'); if (i < count) bar.className = 'on'; box.append(bar); }
+    return box;
+  }
+  function showNetworks(data) {
+    const rows = (data.networks || []).map((network) => {
+      const row = document.createElement('li'), pick = document.createElement('button'), name = document.createElement('span'), tag = document.createElement('span');
+      const here = network.ssid === data.current;
+      pick.type = 'button'; pick.className = 'pick';
+      name.className = 'name'; name.textContent = network.ssid;
+      tag.className = 'tag'; tag.textContent = here ? 'Connected' : network.saved ? 'Saved' : network.secure === 'open' ? 'Open' : '';
+      pick.append(bars(network.bars), name, tag);
+      pick.setAttribute('aria-label', `${network.ssid}${tag.textContent ? `, ${tag.textContent}` : ''}, signal ${network.bars} of 4`);
+      pick.onclick = () => openJoin(network);
+      row.append(pick);
+      if (network.saved) {
+        const forget = document.createElement('button');
+        forget.type = 'button'; forget.className = 'text-button forget'; forget.textContent = 'Forget'; forget.setAttribute('aria-label', `Forget ${network.ssid}`);
+        action(forget, async () => {
+          if (here && !confirm(`Forget ${network.ssid}? The Spot leaves it now, and this page loses the Spot until it joins a network again.`)) return;
+          await api('wifi', { ssid: network.ssid, forget: true });
+          note(`Forgot ${network.ssid}.`, false, 'wifi-result'); await findNetworks();
+        }, 'wifi-result');
+        row.append(forget);
+      }
+      return row;
+    });
+    $('wifi-list').replaceChildren(...rows);
+  }
+  async function findNetworks() {
+    clearTimeout(wifiTimer);
+    try {
+      const data = await api('wifi');
+      if (data.unavailable) { $('wifi-list').replaceChildren(); note(data.unavailable, false, 'wifi-result'); return; }
+      showNetworks(data);
+      if (data.needsPermission) note('Tap Allow on the Spot’s screen so it can see the Wi-Fi networks nearby, then Find networks.', false, 'wifi-result');
+      else if (!data.enabled) note('The Spot’s Wi-Fi is off. Joining a network turns it on.', false, 'wifi-result');
+      else note(data.current ? `The Spot is on ${data.current}.` : 'The Spot is not on a Wi-Fi network.', false, 'wifi-result');
+      // A scan takes a few seconds: the list is asked for again once it is done.
+      if (data.scanning) wifiTimer = setTimeout(() => { void findNetworks(); }, 4000);
+    } catch (error) { note(error.message, true, 'wifi-result'); }
+  }
+  function openJoin(network) {
+    $('wifi-join').hidden = false;
+    $('wifi-ssid').value = network?.ssid || ''; $('wifi-ssid').readOnly = Boolean(network);
+    $('wifi-password').value = '';
+    $('wifi-password-row').hidden = network?.secure === 'open';
+    $('wifi-password').placeholder = network?.saved ? 'Saved: leave empty to use it' : '';
+    (network ? $('wifi-password-row').hidden ? $('wifi-join').querySelector('button[type=submit]') : $('wifi-password') : $('wifi-ssid')).focus();
+  }
+  action($('wifi-scan'), findNetworks, 'wifi-result');
+  $('wifi-other').onclick = () => openJoin(null);
+  $('wifi-cancel').onclick = () => { $('wifi-join').hidden = true; $('wifi-password').value = ''; };
+  form('wifi-join', async () => {
+    const ssid = value('wifi-ssid'), password = value('wifi-password');
+    note(`Joining ${ssid}…`, false, 'wifi-result');
+    await api('wifi', { ssid, password });
+    $('wifi-password').value = ''; $('wifi-join').hidden = true;
+    note(`The Spot is joining ${ssid}. If this phone is on another network, it loses the Spot now: put it on ${ssid} too and open settings from the Spot again.`, false, 'wifi-result');
+    setTimeout(() => { void findNetworks(); }, 6000);
+  }, 'wifi-result');
   action($('check-home-server'), async () => {
     note('Checking the home server…', false, 'home-server-result');
     await saveHomeServer();
@@ -146,7 +360,8 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   $('stt-service').onchange = $('tts-service').onchange = showSpeechFields;
   form('voice-form', async () => {
     await save({ personality: value('personality'), wakePhrase: value('wake-phrase'), language: value('language'), vad: Number(value('vad')),
-      popGate: $('pop-gate').checked, wakeNeedsHey: $('wake-needs-hey').checked, followUp: Math.min(15, Math.max(0, Math.round(Number(value('follow-up')) || 0))),
+      wakeWords: { words: [value('wake-word-1') || (value('wake-word-2') ? 'hey_computer' : ''), value('wake-word-2')].filter(Boolean), second: value('wake-second') || 'same' },
+      popGate: $('pop-gate').checked, wakeNeedsHey: $('wake-needs-hey').checked, wakeSensitivity: value('wake-sensitivity'), followUp: Math.min(15, Math.max(0, Math.round(Number(value('follow-up')) || 0))),
       stt: { service: value('stt-service'), model: value('stt-model'), key: value('stt-key'), url: value('stt-url') },
       tts: { service: value('tts-service'), model: value('tts-model'), key: value('tts-key'), url: value('tts-url'), voice: value('tts-voice') },
       offline: { model: value('vosk-model'), python: value('vosk-python') },
@@ -181,22 +396,45 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   }, 'voice-result');
   $('microphone').onchange = () => { stopVoice(); audio.microphone = value('microphone'); localStorage.setItem('jaxels-mic', audio.microphone); };
   $('speaker').onchange = () => { void audio.setSpeaker(value('speaker')); localStorage.setItem('jaxels-speaker', audio.speaker); };
-  $('alarm-sound').onchange = async () => {
-    const file = $('alarm-sound').files[0];
-    if (!file) return;
-    try {
-      if (file.size > 2_000_000) throw new Error('Choose an alarm sound under 2 MB.');
-      const mime = file.type || ({ mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg' }[file.name.split('.').at(-1)?.toLowerCase()] || '');
-      const { saved } = await api('alarm-sound', { mime, data: base64(new Uint8Array(await file.arrayBuffer())) });
-      state.hasAlarmSound = saved; $('alarm-sound-options').hidden = !saved;
-      note('Custom alarm sound saved.', false, 'voice-result');
-    } catch (error) { note(error.message, true, 'voice-result'); }
-    finally { $('alarm-sound').value = ''; }
-  };
-  action($('remove-alarm-sound'), async () => {
-    await api('alarm-sound', { remove: true }); state.hasAlarmSound = false;
-    $('alarm-sound-options').hidden = true; note('Default alarm tone selected.', false, 'voice-result');
-  }, 'voice-result');
+  // Your own sounds for alarms, timers and reminders, and how loud alarms and timers ring (public/ring.mjs).
+  const soundRows = [...document.querySelectorAll('.sound-row')];
+  function showSounds() {
+    const saved = state.sounds || (state.hasAlarmSound ? ['alarm'] : []);
+    for (const row of soundRows) {
+      const kind = row.dataset.kind;
+      row.querySelector('button').hidden = !saved.includes(kind);
+      const loudness = row.querySelector('select');
+      if (loudness) loudness.value = String(state.settings?.ring?.[kind] || 0);
+    }
+  }
+  const sounded = (sounds) => { state.sounds = sounds; state.hasAlarmSound = sounds.includes('alarm'); showSounds(); };
+  const names = { alarm: 'Alarm', timer: 'Timer', reminder: 'Reminder', wake: '"Heard you"', volume: 'Volume', done: '"Done listening"', announce: 'Announcement' };
+  const backTo = { alarm: 'Alarms ring with the built-in tone.', wake: 'The built-in chime is back.', volume: 'The built-in volume sound is back.', done: 'No sound when it stops listening.', announce: 'Announcements start with the wake chime.' };
+  for (const row of soundRows) {
+    const kind = row.dataset.kind, file = row.querySelector('input[type=file]');
+    file.onchange = async () => {
+      const chosen = file.files[0];
+      if (!chosen) return;
+      try {
+        if (chosen.size > 2_000_000) throw new Error('Choose a sound under 2 MB.');
+        const mime = chosen.type || ({ mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', ogg: 'audio/ogg', flac: 'audio/flac' }[chosen.name.split('.').at(-1)?.toLowerCase()] || '');
+        const { sounds } = await api('alarm-sound', { kind, mime, data: base64(new Uint8Array(await chosen.arrayBuffer())) });
+        sounded(sounds); note(`${names[kind]} sound saved.`, false, 'voice-result');
+      } catch (error) { note(error.message, true, 'voice-result'); }
+      finally { file.value = ''; }
+    };
+    action(row.querySelector('button'), async () => {
+      const { sounds } = await api('alarm-sound', { kind, remove: true });
+      sounded(sounds); note(backTo[kind] || `${names[kind]}s use the alarm's sound.`, false, 'voice-result');
+    }, 'voice-result');
+    const loudness = row.querySelector('select');
+    if (loudness) loudness.onchange = async () => {
+      try {
+        await save({ ring: { ...state.settings.ring, [kind]: Number(loudness.value) } }); showSounds();
+        note(Number(loudness.value) ? `${names[kind]}s ring at ${loudness.value}%.` : `${names[kind]}s ring at the speaker's volume.`, false, 'voice-result');
+      } catch (error) { note(error.message, true, 'voice-result'); }
+    };
+  }
 
   function refreshLibrary(selection) {
     const previous = selection || value('expression-list') || 'neutral';
@@ -354,27 +592,196 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     const values = { 'stt-service': c.stt.service, 'stt-model': c.stt.model, 'stt-url': c.stt.url, 'tts-service': c.tts.service,
       'tts-model': c.tts.model, 'tts-url': c.tts.url, 'tts-voice': c.tts.voice, personality: c.personality, 'wake-phrase': c.wakePhrase,
       language: c.language, vad: c.vad, 'vosk-model': c.offline.model, 'vosk-python': c.offline.python,
-      'home-server-use': c.homeServer.use, 'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel,
-      'home-server-speech': c.homeServer.speechModel, 'internet-use': c.internet.use };
+      'home-server-url': c.homeServer.url, 'home-server-voice': c.homeServer.voice, 'home-server-chat': c.homeServer.chatModel,
+      'home-server-speech': c.homeServer.speechModel };
     for (const [id, setting] of Object.entries(values)) $(id).value = setting;
+    showAssistant(); showWifiChoice();
+    // Not set up yet: open straight on Settings.
+    if (state.setup?.needed) selectTab('connections');
+    // Ready already: show its models and voices (asked quietly; a failure shows only when the person acts).
+    if (state.setup?.assistant === 'local' && state.setup.server) void loadLocalModels(true).catch(() => {});
+    else if (state.setup?.hasKey) void api('setup/models', { assistant: 'cloud', service: state.setup.service }).then(({ models, voices: list }) => {
+      fill('cloud-model', models, state.settings.providers[state.setup.service]?.model, 'No models'); voices('cloud-voice', list, state.settings.tts.voice);
+    }).catch(() => {});
+    // The wake words (lib/wake-words.mjs, listed by the brain in state.wakeWords).
+    for (const [id, index] of [['wake-word-1', 0], ['wake-word-2', 1]]) {
+      const select = $(id);
+      if (select.options.length < 2) for (const [word, about] of Object.entries(state.wakeWords || {})) select.add(new Option(about.name, word));
+      select.value = c.wakeWords?.words?.[index] || '';
+    }
+    $('wake-second').value = c.wakeWords?.second || 'same';
     $('pop-gate').checked = c.popGate; $('wake-needs-hey').checked = c.wakeNeedsHey; $('follow-up').value = c.followUp;
+    $('wake-sensitivity').value = c.wakeSensitivity || 'normal'; showBedtime(); showWeather(); showMqtt(); showMonitor(); showHome(); $('morning-briefing').checked = c.morning?.briefing !== false; showSpotify();
     $('player-style').value = c.player.style; $('player-reactive').checked = c.player.reactive; showPlayerSetting();
     showAnimationSetting(); creativeToggle.disabled = false;
-    $('alarm-sound-options').hidden = !state.hasAlarmSound;
+    showSounds();
     audio.microphone = localStorage.getItem('jaxels-mic') || ''; audio.speaker = localStorage.getItem('jaxels-speaker') || '';
     showSpeechFields(); fillIntegrations(); seeExpression('neutral', builtins.neutral); showRecords(); onTimer(state.alarms);
   }
 
-  /** What the Internet setting is doing now ({ use, route, home, relay } from lib/internet.mjs). */
+  // This speaker in Home Assistant over MQTT (lib/ha-mqtt.mjs). The password is typed here and never shown again.
+  function showMqtt() {
+    const m = state.settings?.mqtt;
+    if (!m) return;
+    $('mqtt-url').value = m.url || ''; $('mqtt-username').value = m.username || ''; $('mqtt-key').value = '';
+    $('mqtt-key').placeholder = m.hasKey ? 'Saved' : 'Optional';
+    $('mqtt-clear').hidden = !m.url;
+  }
+  async function mqttStatus() {
+    // The connection takes a moment: ask the brain for a few seconds.
+    for (let i = 0; i < 16; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      const { mqtt } = await api('state');
+      if (mqtt?.connected) return note('Connected. In Home Assistant: Settings, Devices, MQTT: this speaker is there.', false, 'mqtt-result');
+    }
+    note('Saved, but the broker does not answer yet. Check the address, the name and the password; it keeps trying.', true, 'mqtt-result');
+  }
+  form('mqtt-form', async () => {
+    const key = value('mqtt-key');
+    await save({ mqtt: { url: value('mqtt-url'), username: value('mqtt-username'), ...(key ? { key } : {}) } });
+    showMqtt();
+    if (!state.settings.mqtt.url) return note('Removed from Home Assistant.', false, 'mqtt-result');
+    note('Connecting…', false, 'mqtt-result');
+    await mqttStatus();
+  }, 'mqtt-result');
+  $('mqtt-clear').addEventListener('click', async () => {
+    await save({ mqtt: { url: '', username: '', clearKey: true } }); showMqtt(); note('Removed. Home Assistant shows it as unavailable; delete the device there to remove it.', false, 'mqtt-result');
+  });
+
+  $('morning-briefing').onchange = async () => {
+    try { await save({ morning: { briefing: $('morning-briefing').checked } }); } catch (error) { note(error.message, true); }
+  };
+
+  // The baby monitor: the setting, and Listen, which plays the room's sound here (16 kHz PCM streamed by the brain,
+  // played with Web Audio: works over plain http, as this page only plays sound and never records).
+  let monitorListening = null;
+  function showMonitor() { $('monitor-on').checked = Boolean(state.settings?.monitor?.on); }
+  $('monitor-on').onchange = async () => {
+    try { await save({ monitor: { on: $('monitor-on').checked } }); showMonitor(); note(state.settings.monitor.on ? 'A paired phone can listen now.' : 'Baby monitor off.', false, 'monitor-result'); }
+    catch (error) { note(error.message, true, 'monitor-result'); }
+  };
+  $('monitor-listen').onclick = async () => {
+    if (monitorListening) { monitorListening.abort(); return; }
+    const stop = new AbortController(); monitorListening = stop;
+    $('monitor-listen').textContent = 'Stop listening';
+    const context = new (window.AudioContext || window.webkitAudioContext)();
+    try {
+      const response = await fetch('/api/monitor/listen', { signal: stop.signal });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'The Spot did not answer.');
+      note('Listening. The Spot shows that you are.', false, 'monitor-result');
+      const reader = response.body.getReader();
+      let at = 0, rest = new Uint8Array(0), quietSince = performance.now();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const bytes = new Uint8Array(rest.length + value.length); bytes.set(rest); bytes.set(value, rest.length);
+        const usable = bytes.length - (bytes.length % 2); rest = bytes.slice(usable);
+        const samples = new Int16Array(bytes.buffer.slice(0, usable));
+        if (!samples.length) continue;
+        const buffer = context.createBuffer(1, samples.length, 16000), channel = buffer.getChannelData(0);
+        let sum = 0;
+        for (let i = 0; i < samples.length; i++) { channel[i] = samples[i] / 32768; sum += channel[i] * channel[i]; }
+        const level = Math.min(1, Math.sqrt(sum / samples.length) * 8);
+        $('monitor-level').value = level;
+        if (level > .05) quietSince = performance.now();
+        // A little behind, so the sound does not break up when the Wi-Fi stutters; never more than 1.5 s behind.
+        const now = context.currentTime;
+        if (at < now + .05 || at > now + 1.5) at = now + .4;
+        const source = context.createBufferSource(); source.buffer = buffer; source.connect(context.destination); source.start(at);
+        at += buffer.duration;
+      }
+      note('The Spot stopped sending (muted, or the monitor was turned off).', false, 'monitor-result');
+    } catch (error) { if (error.name !== 'AbortError') note(error.message, true, 'monitor-result'); else note('Stopped listening.', false, 'monitor-result'); }
+    finally { monitorListening = null; $('monitor-listen').textContent = 'Listen'; $('monitor-level').value = 0; void context.close().catch(() => {}); }
+  };
+
+  // Weather and glances (lib/glance.mjs).
+  function showWeather() {
+    const w = state.settings?.weather;
+    if (!w) return;
+    $('weather-place').value = w.place || ''; choose('weather-units', w.units || 'auto');
+  }
+  form('weather-form', async () => {
+    await save({ weather: { place: value('weather-place'), units: chosen('weather-units') || 'auto' } });
+    showWeather();
+    const w = state.settings.weather;
+    note(w.place ? `Weather for ${w.place}.` : "Weather for Home Assistant's home location.", false, 'weather-result');
+  }, 'weather-result');
+
+  // Bedtime (public/bedtime.mjs on the Spot).
+  function showBedtime() {
+    const b = state.settings?.bedtime;
+    if (!b) return;
+    $('bedtime-on').checked = b.on; $('bedtime-start').value = b.start; $('bedtime-end').value = b.end;
+    choose('bedtime-screen', b.screen); choose('bedtime-clock', b.clock || 'eyes'); $('bedtime-level').value = String(b.level ?? 'auto');
+  }
+  form('bedtime-form', async () => {
+    await save({ bedtime: { on: $('bedtime-on').checked, start: value('bedtime-start'), end: value('bedtime-end'), screen: chosen('bedtime-screen') || 'off', clock: chosen('bedtime-clock') || 'eyes', level: value('bedtime-level') || 'auto' } });
+    showBedtime();
+    const b = state.settings.bedtime;
+    note(b.on ? `Dark from ${b.start} until ${b.end}.` : 'Bedtime is off.', false, 'bedtime-result');
+  }, 'bedtime-result');
+
+  // The speaker (lib/spotify.mjs, lib/airplay.mjs, lib/dlna.mjs): Spotify Connect and AirPlay on or off, and the one name
+  // every app shows.
+  function showSpotify() {
+    const sp = state.settings?.spotify;
+    if (!sp) return;
+    $('spotify-on').checked = sp.on !== false; $('spotify-name').value = sp.name || '';
+    $('airplay-on').checked = state.settings?.airplay?.on !== false;
+  }
+  form('spotify-form', async () => {
+    await save({ spotify: { on: $('spotify-on').checked, name: value('spotify-name') || 'Jaxels' }, airplay: { on: $('airplay-on').checked } });
+    showSpotify();
+    const sp = state.settings.spotify, ap = state.settings.airplay?.on !== false, here = state.spotify?.available;
+    const where = [sp.on && here !== false ? 'Spotify' : '', ap ? 'AirPlay' : ''].filter(Boolean).join(' and ');
+    note(where ? `“${sp.name}” is in ${where}’s speaker list now.` : 'Spotify and AirPlay are off.', false, 'spotify-result');
+  }, 'spotify-result');
+
+  // Home Assistant: its address (Find it looks on this network) and a long-lived token, then a test that counts what
+  // it has. The token is typed here by you and never shown again.
+  function showHome() {
+    const h = state.settings?.home;
+    if (!h) return;
+    $('home-url').value = h.url || '';
+    $('home-key').value = '';
+    $('home-key').placeholder = h.hasKey ? 'Saved. Paste a new one to change it' : 'Paste a token';
+  }
+  const homeSummary = (t) => {
+    const parts = [['lights', t.lights], ['switches', t.switches], ['locks', t.locks], ['thermostats', t.climate], ['cameras', t.cameras]]
+      .filter(([, n]) => n).map(([what, n]) => `${n} ${n === 1 ? what.replace(/es$|s$/, '') : what}`);
+    return `Connected to ${t.name}${t.version ? ` (Home Assistant ${t.version})` : ''}: ${parts.length ? parts.join(', ') : `${t.entities} entities`}.`;
+  };
+  form('home-form', async () => {
+    const key = value('home-key');
+    await save({ home: { url: value('home-url'), ...(key ? { key } : {}) } });
+    showHome();
+    note('Testing…', false, 'home-result');
+    const test = await api('home/test', {});
+    note(test.ok ? homeSummary(test) : test.error, !test.ok, 'home-result');
+  }, 'home-result');
+  action($('home-find'), async () => {
+    note('Looking for Home Assistant on this network (up to about 15 seconds)…', false, 'home-result');
+    const { found } = await api('home/find', {});
+    if (!found.length) { note('No Home Assistant answered on this network. You can type its address.', true, 'home-result'); return; }
+    $('home-url').value = found[0];
+    note(`Found it at ${found[0]}. Paste a token, then Save and test.`, false, 'home-result');
+  }, 'home-result');
+  action($('home-clear'), async () => {
+    await save({ home: { url: '', key: '', clearKey: true } });
+    showHome(); note('Home Assistant removed.', false, 'home-result');
+  }, 'home-result');
+
+  /** What the Wi-Fi setting is doing now ({ use, route, home, relay } from lib/internet.mjs). */
   function showInternet(now) {
     if (!now) return;
     const missing = 'The relay does not answer: is the Spot plugged into the computer by USB, with relay.mjs running there?';
     const [text, bad] = now.route === 'relay'
-      ? (now.relay === false ? ['Using the relay, but it does not answer: is the Spot plugged into the computer by USB, with relay.mjs running there?', true] : ['Using the relay: the internet comes through the computer on USB.', false])
-      : now.use === 'auto' && now.home === false ? [`The home network has no internet. ${missing}`, true]
-      : ['Using the home network.', false];
+      ? (now.relay === false ? [missing, true] : ['Online through the relay: the computer on USB.', false])
+      : now.use === 'auto' ? [`Now: Auto, the older choice (its own Wi-Fi, the relay when that has no internet). Pick one.${now.home === false ? ' Its own Wi-Fi has no internet now.' : ''}`, now.home === false]
+      : ['Online through its own Wi-Fi.', false];
     note(text, bad, 'internet-result');
   }
 
-  return { load, selectTab, receiveExpression, refreshRecords, showInternet };
+  return { load, selectTab, receiveExpression, refreshRecords, showInternet, showAssistant };
 }

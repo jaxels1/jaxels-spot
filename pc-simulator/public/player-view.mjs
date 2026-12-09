@@ -55,7 +55,7 @@ export function createPlayerView(root, music, { api, onEyes = () => {} } = {}) {
   function progress() {
     const element = music.element, length = element && Number.isFinite(element.duration) && element.duration > 0
       ? element.duration : music.track?.seconds || 0;
-    const part = length ? Math.min(1, (element?.currentTime || 0) / length) : 0;
+    const part = length ? Math.min(1, music.position / length) : 0;
     done.style.strokeDashoffset = String(1000 * (1 - part));
   }
 

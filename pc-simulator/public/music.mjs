@@ -2,6 +2,9 @@
 // and asks for more songs like the last one when the queue runs low. It gets quieter while jaxels listens, talks or
 // rings (duck), and tells jaxels what is playing, for "what's playing" and for pause, skip and stop.
 const DUCK_MS = 250;
+// Sources that play one endless stream the brain gets from elsewhere: Spotify Connect and AirPlay.
+const LIVE = new Set(['spotify', 'airplay']);
+const live = (track) => LIVE.has(track?.source);
 
 export class MusicPlayer {
   constructor({ api, log, note, level, onTrack = () => {} }) {
@@ -12,14 +15,68 @@ export class MusicPlayer {
   }
 
   get track() { return this.queue[this.index] || null; }
+  /** Where the song is, in seconds: Spotify says it (its sound is one endless stream); otherwise the audio's own time. */
+  get position() {
+    const track = this.track;
+    if (live(track)) return Math.max(0, (track.position + (track.playing && !this.paused ? performance.now() - track.at : 0)) / 1000);
+    return this.element?.currentTime || 0;
+  }
+
+  /**
+   * Spotify Connect (lib/spotify.mjs) and AirPlay (lib/airplay.mjs): { action: 'play', track, playing, position } when
+   * a song starts, plays, pauses or moves; { action: 'stop' } when the phone lets go. The sound is one stream for every
+   * song, so a new song only changes what is shown.
+   */
+  spotify(event) { this.live({ ...event, source: 'spotify' }); }
+  airplay(event) { this.live({ ...event, source: 'airplay' }); }
+  live({ action, track, playing, position, source }) {
+    const now = this.track;
+    if (action === 'stop') { if (now?.source === source) this.stop(false); return; }
+    if (action !== 'play' || !track) return;
+    const info = { ...track, source, playing: Boolean(playing), position: Number(position) || 0, at: performance.now() };
+    if (now?.source === source) {
+      const changed = now.id !== info.id, was = now.playing;
+      this.queue[this.index] = info;
+      if (playing && this.paused) { this.paused = false; void this.element?.play().catch((error) => this.failed(error)); }
+      // AirPlay paused on the phone: its sound stops coming, so the player pauses too, and listens afresh when it plays
+      // again (nothing old is left waiting in the player).
+      if (source === 'airplay' && was && !playing && !this.paused) this.element?.pause();
+      else if (source === 'airplay' && !was && playing && !this.paused && this.element?.paused) this.connect();
+      if (changed) this.onTrack(info);
+      this.report();
+      return;
+    }
+    // It takes over from whatever was playing.
+    this.queue = [info]; this.index = 0; this.errors = 0; this.paused = false; this.repeat = false;
+    this.connect();
+    this.onTrack(info);
+    this.report();
+  }
+  connect() {
+    const element = this.element ??= this.create();
+    element.src = `/api/music/audio/${this.track.id}?at=${Date.now()}`;
+    element.volume = this.level();
+    void element.play().catch((error) => this.failed(error));
+  }
   get playing() { return Boolean(this.element && this.track && !this.paused && !this.element.paused); }
 
-  command({ action, tracks, repeat = false }) {
+  command({ action, tracks, repeat = false, seconds }) {
     if (action === 'play') { this.queue = tracks || []; this.index = -1; this.errors = 0; this.paused = false; this.repeat = Boolean(repeat); this.next(); return; }
     if (!this.track) return;
+    if (live(this.track)) {
+      // The sound is held in the brain while paused (librespot waits; an iPhone is asked to pause), and picked up fresh
+      // on resume. AirPlay's next and previous go to the phone.
+      const source = this.track.source;
+      if (action === 'pause') { this.paused = true; this.element?.pause(); void this.api(`${source}/hold`, { hold: true }).catch(() => {}); this.report(); }
+      else if (action === 'resume') { this.paused = false; void this.api(`${source}/hold`, { hold: false }).catch(() => {}); this.connect(); this.report(); }
+      else if (source === 'airplay' && (action === 'next' || action === 'previous')) void this.api('airplay/control', { action }).catch(() => {});
+      else if (action === 'stop') this.stop();
+      return;
+    }
     if (action === 'pause') { this.paused = true; this.pausedAt = performance.now(); this.element?.pause(); this.report(); }
     else if (action === 'resume') { this.paused = false; void this.element?.play().catch((error) => this.failed(error)); this.report(); }
     else if (action === 'next') { this.paused = false; this.next(); }
+    else if (action === 'seek') { if (this.element && Number.isFinite(Number(seconds))) { this.element.currentTime = Math.max(0, Number(seconds)); this.report(); } }
     else if (action === 'repeat' || action === 'repeat-off') { this.repeat = action === 'repeat'; this.report(); }
     else if (action === 'previous') {
       this.paused = false;
@@ -48,6 +105,7 @@ export class MusicPlayer {
     // On repeat the song starts again when it ends (the lyrics follow its position: onseeked/onplay below).
     element.onended = () => {
       this.errors = 0;
+      if (live(this.track)) { this.stop(false); return; }
       if (this.repeat && this.track) { element.currentTime = 0; void element.play().catch((error) => this.failed(error)); return; }
       this.next();
     };
@@ -57,9 +115,10 @@ export class MusicPlayer {
     element.onerror = () => this.failed(new Error(element.error?.message || 'the song could not be played'));
     element.onplaying = () => {
       this.errors = 0; this.handled = '';
+      if (live(this.track)) this.retried = '';
       // The next song's audio is found while this one plays, so it starts at once.
       const after = this.queue[this.index + 1];
-      if (after) void this.api('music/prepare', { id: after.id }).catch(() => {});
+      if (after && !live(after)) void this.api('music/prepare', { id: after.id }).catch(() => {});
     };
     return element;
   }
@@ -70,6 +129,13 @@ export class MusicPlayer {
     if (!track || error?.name === 'AbortError' || src === this.handled) return;
     this.handled = src;
     this.log(`Music · ${track.title} · ${error?.message || error}`);
+    // Spotify's or AirPlay's stream: connect again once, then let it go (the phone still shows the Spot).
+    if (live(track)) {
+      if (this.retried === track.source) { this.stop(); return; }
+      this.retried = track.source; clearTimeout(this.retry);
+      this.retry = setTimeout(() => { if (this.track === track && !this.paused) this.connect(); }, 1500);
+      return;
+    }
     // YouTube sometimes refuses a song's audio for a moment: try it once more, from where it was, before skipping.
     if (this.retried !== track.id) {
       this.retried = track.id;
@@ -89,7 +155,7 @@ export class MusicPlayer {
   }
 
   async refill() {
-    if (this.refilling || this.queue.length - this.index > 3 || !this.track) return;
+    if (this.refilling || this.queue.length - this.index > 3 || !this.track || live(this.track)) return;
     this.refilling = true;
     try {
       const { tracks } = await this.api('music/more', { id: this.queue.at(-1).id });
@@ -99,7 +165,9 @@ export class MusicPlayer {
     finally { this.refilling = false; }
   }
 
-  stop() {
+  /** Stops the music. A Spotify or AirPlay session ends too, unless it was the phone that stopped (tell false). */
+  stop(tell = true) {
+    if (tell && live(this.track)) void this.api(`${this.track.source}/stop`, {}).catch(() => {});
     if (this.element) { this.element.pause(); this.element.removeAttribute('src'); this.element.load(); }
     this.queue = []; this.index = -1; this.paused = false; this.repeat = false;
     this.report();
@@ -124,7 +192,9 @@ export class MusicPlayer {
   report() {
     this.onChange(); this.onState();
     const track = this.track;
-    void this.api('music/state', { track: track ? { id: track.id, title: track.title, artist: track.artist } : null, playing: Boolean(track) && !this.paused, repeat: Boolean(track) && this.repeat })
+    const length = this.element && Number.isFinite(this.element.duration) ? this.element.duration : track?.seconds || 0;
+    void this.api('music/state', { track: track ? { id: track.id, title: track.title, artist: track.artist } : null, playing: Boolean(track) && !this.paused, repeat: Boolean(track) && this.repeat,
+      position: track ? this.position : 0, length })
       .catch(() => {});
   }
 }

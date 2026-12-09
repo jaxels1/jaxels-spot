@@ -4,10 +4,11 @@
 // or when a cloud service fails or runs out of quota. It tries the cloud again a minute later (15 minutes after a quota
 // error). The home server always speaks: its Piper voice answers in about half a second, a cloud voice takes seconds
 // and is metered. The switch (settings, home server; on the Spot also the quick menu) can also say Local: always the
-// home server; or Cloud: never.
+// home server; or Cloud: never. (Auto is the older default; settings now offer only Cloud and Local.)
 // It can also play music (lib/music.mjs, port 8890) and search the web (SearXNG): jaxels then searches there on Auto and Local, in about a second, instead of
 // through Gemini's Google Search (about 10 s, and metered). Without it, or when it fails, Gemini's search is used.
 import { lookup } from 'node:dns/promises';
+import { languageCode } from './language.mjs';
 
 export const HOME_PORTS = { chat: 11434, stt: 8000, tts: 8880, search: 8888, music: 8890 };
 // A home voice is either a Piper voice served by Speaches (its model id, such as speaches-ai/piper-en_US-ryan-medium)
@@ -97,10 +98,12 @@ export async function cloudReachable(resolve = lookup) {
 /** Which cloud parts of this config go to the home server for this turn (null when there is no home server). */
 export async function homeParts(config, voiceService = config.tts.service) {
   if (!homeOn(config)) return null;
-  const cloud = { chat: CLOUD_CHAT.has(config.provider), stt: CLOUD_STT.has(config.stt.service), tts: CLOUD_TTS.has(voiceService) };
+  // Local: every cloud part goes home, whether or not the cloud works. Thinking always does (the demo and an
+  // OpenAI-compatible endpoint too), unless the provider is already an Ollama the user pointed somewhere.
+  const local = config.homeServer.use === 'local';
+  const cloud = { chat: local ? config.provider !== 'ollama' : CLOUD_CHAT.has(config.provider), stt: CLOUD_STT.has(config.stt.service), tts: CLOUD_TTS.has(voiceService) };
   if (!cloud.chat && !cloud.stt && !cloud.tts) return null;
-  // Local: every cloud part goes home, whether or not the cloud works.
-  if (config.homeServer.use === 'local') return cloud;
+  if (local) return cloud;
   // Auto: the voice is the home server's anyway (much quicker than a cloud voice, and not metered).
   const online = await cloudReachable();
   const now = Date.now(), parts = {};
@@ -164,7 +167,7 @@ const site = (url) => { try { return new URL(url).hostname.replace(/^www[.]/, ''
 
 /** A web search on the home server's SearXNG: an instant answer if it has one and the top results, short. Up to 4 s. */
 export async function homeSearch(config, query, signal) {
-  const url = `${homeBase(config)}:${HOME_PORTS.search}/search?${new URLSearchParams({ q: query, format: 'json', language: 'en', safesearch: '1' })}`;
+  const url = `${homeBase(config)}:${HOME_PORTS.search}/search?${new URLSearchParams({ q: query, format: 'json', language: languageCode(config), safesearch: '1' })}`;
   try {
     const response = await fetch(url, { redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(4000), ...(signal ? [signal] : [])]) });
     if (!response.ok) throw new Error(`Home search answered HTTP ${response.status}${response.status === 403 ? ' (JSON is off in its settings)' : ''}.`);

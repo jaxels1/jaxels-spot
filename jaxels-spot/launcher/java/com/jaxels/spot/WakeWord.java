@@ -68,8 +68,27 @@ final class WakeWord {
     private boolean wanted, closed;
     private Thread worker;
     private Detector detector;
-    private boolean detectorHey;
+    private String detectorWords;
     private volatile boolean hey;
+    /** The wake words chosen in settings (Voice): up to two of WORDS at once, as model file names joined by commas, each
+     * heard by its own model on the same shared speech features. Empty: the "hey computer" setting picks one. */
+    private volatile String words = "";
+    /** The words that come with jaxels (assets/wake/). hey_computer was trained for jaxels; the others are from the
+     * Home Assistant wake words community collection (MIT; alexa is Apache 2.0). */
+    static final String[] WORDS = { "hey_computer.onnx", "computer_v2.onnx", "alexa.onnx", "jarvis.onnx", "hey_nabu.onnx",
+        "ok_nabu.onnx", "ok_computer.onnx", "hey_friday.onnx", "hey_house.onnx", "wheatley.onnx", "glados.onnx", "marvin.onnx" };
+    void words(String list) {
+        StringBuilder chosen = new StringBuilder();
+        int count = 0;
+        for (String name : String.valueOf(list).split(",")) {
+            name = name.trim();
+            if (!java.util.Arrays.asList(WORDS).contains(name) || chosen.indexOf(name) >= 0 || count == 2) continue;
+            if (chosen.length() > 0) chosen.append(',');
+            chosen.append(name); count++;
+        }
+        words = chosen.toString();
+    }
+    private String wordsNow() { String chosen = words; return chosen.isEmpty() ? (hey ? HEY_MODEL : ANY_MODEL) : chosen; }
 
     WakeWord(HomeActivity home) { this.home = home; }
 
@@ -88,9 +107,40 @@ final class WakeWord {
     }
 
     private volatile boolean strict;
+    /** Echo cancellation on the microphone (settings, wake word): on unless turned off. echoState is what it last was. */
+    private volatile boolean echoWanted = true;
+    private volatile String echoState = "";
+    void echo(boolean on) { echoWanted = on; }
+    String echoState() { return echoState; }
+
+    /** The baby monitor (settings, Baby monitor): while a paired phone listens, what the microphone hears goes to the
+     * page in 200 ms pieces (HomeActivity.monitorSound), and from there only to that phone; nothing is kept. detect is
+     * false when the wake word is off and only the monitor holds the microphone. */
+    private volatile boolean monitor, detect = true;
+    void monitor(boolean on) { monitor = on; }
+    void detect(boolean on) { detect = on; }
 
     /** True while music plays: a higher score is needed (MUSIC_THRESHOLD). */
     void strict(boolean on) { strict = on; }
+
+    /** The wake word sensitivity in settings (Voice): low needs a surer score and one more step in a row, high a little
+     * less sure. normal is the tuning above. */
+    private volatile float scale = 1f;
+    private volatile int extraSteps = 0;
+    void sensitivity(String level) {
+        scale = "low".equals(level) ? 1.4f : "high".equals(level) ? .75f : 1f;
+        extraSteps = "low".equals(level) ? 1 : 0;
+    }
+
+    /** After wakes that turned out to be false (no one spoke, or the home server's Whisper did not hear the word), the
+     * page asks for a surer score for a while: false wakes come in runs (a TV, a phone video), real ones do not. */
+    private volatile long backoffUntil;
+    void backoff(int seconds) { backoffUntil = System.currentTimeMillis() + Math.max(0, Math.min(3600, seconds)) * 1000L; }
+
+    private float bar(float base) {
+        float bar = base * scale * (System.currentTimeMillis() < backoffUntil ? 1.3f : 1f);
+        return Math.min(.95f, bar);
+    }
 
     /** True: only "hey computer" wakes it (HEY_MODEL); false: plain "computer" does too (ANY_MODEL). While it listens,
      * the change ends the current listening and the next one loads the other model. */
@@ -125,14 +175,16 @@ final class WakeWord {
         if (home.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw new IOException("no microphone permission");
         }
-        boolean needsHey = hey;
-        if (detector == null || detectorHey != needsHey) {
+        String want = wordsNow();
+        String[] names = want.split(",");
+        if (detector == null || !want.equals(detectorWords)) {
             state("loading", null);
             if (detector != null) { detector.close(); detector = null; }
-            detector = new Detector(asset(home, "wake/melspectrogram.onnx"), asset(home, "wake/embedding_model.onnx"),
-                asset(home, "wake/" + (needsHey ? HEY_MODEL : ANY_MODEL)));
-            detectorHey = needsHey;
-            Log.i(HomeActivity.TAG, "wake word: " + (needsHey ? "\"hey computer\" only" : "\"computer\" or \"hey computer\""));
+            byte[][] models = new byte[names.length][];
+            for (int i = 0; i < names.length; i++) models[i] = asset(home, "wake/" + names[i]);
+            detector = new Detector(asset(home, "wake/melspectrogram.onnx"), asset(home, "wake/embedding_model.onnx"), models);
+            detectorWords = want;
+            Log.i(HomeActivity.TAG, "wake words: " + want);
         }
         detector.reset();
         int size = Math.max(AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), Detector.CHUNK * 4);
@@ -140,7 +192,21 @@ final class WakeWord {
             AudioFormat.ENCODING_PCM_16BIT, size);
         boolean woke = false;
         float wokeScore = 0;
+        String heardWordName = null;
+        int heardIndex = -1;
         String clip = null;
+        // Echo cancellation: Android's own echo canceller (the Spot's audio effects list "aec", from AOSP's audio
+        // pre-processing) on the wake word's microphone, so jaxels' own music and voice are taken out of what it hears.
+        // Logged once: whether it exists and switched on.
+        android.media.audiofx.AcousticEchoCanceler echo = null;
+        if (echoWanted && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+            try {
+                echo = android.media.audiofx.AcousticEchoCanceler.create(mic.getAudioSessionId());
+                if (echo != null) echo.setEnabled(true);
+            } catch (RuntimeException e) { echo = null; }
+        }
+        String echoNow = echo == null ? (echoWanted ? "not available" : "off") : echo.getEnabled() ? "on" : "would not switch on";
+        if (!echoNow.equals(echoState)) { echoState = echoNow; Log.i(HomeActivity.TAG, "wake word: echo cancellation " + echoNow); }
         short[][] ring = new short[CLIP_CHUNKS + AFTER_CHUNKS][Detector.CHUNK];
         int filled = 0, after = -1;
         try {
@@ -148,9 +214,11 @@ final class WakeWord {
             mic.startRecording();
             state("listening", null);
             short[] chunk = new short[Detector.CHUNK];
-            int sure = 0, inARow = needsHey ? HEY_IN_A_ROW : IN_A_ROW;
+            int[] sure = new int[names.length];
+            int heardWord = -1;
+            int silentChunks = 0;
             float near = 0; // the highest score of a near miss, for tuning (logged as a number only)
-            while (wanted() && hey == needsHey) {
+            while (wanted() && want.equals(wordsNow())) {
                 int read = 0;
                 while (read < chunk.length && wanted()) {
                     int n = mic.read(chunk, read, chunk.length - read);
@@ -158,26 +226,44 @@ final class WakeWord {
                     read += n;
                 }
                 if (read < chunk.length) continue;
+                // With the screen fully off at bedtime, Android may hand an app's microphone only silence (exact zeros,
+                // never real sound). After 3 s of that the screen comes back as a black screen at its lowest level, which
+                // keeps the microphone working. Only whether every sample is zero is looked at; nothing is kept.
+                if (home.screenIsOff()) {
+                    boolean zero = true;
+                    for (short sample : chunk) if (sample != 0) { zero = false; break; }
+                    silentChunks = zero ? silentChunks + 1 : 0;
+                    if (silentChunks >= 38) { silentChunks = 0; home.screenOffFailed(); }
+                } else silentChunks = 0;
                 System.arraycopy(ring, 1, ring, 0, ring.length - 1);  // 27 references: no copying of sound
                 ring[ring.length - 1] = chunk.clone();
                 filled = Math.min(ring.length, filled + 1);
+                if (monitor) home.monitorSound(chunk);
+                if (!detect) continue;
                 if (after >= 0) { if (++after >= AFTER_CHUNKS) { woke = true; break; } continue; }
-                float bar = needsHey ? (strict ? HEY_MUSIC_THRESHOLD : HEY_THRESHOLD) : (strict ? MUSIC_THRESHOLD : THRESHOLD);
-                float score = detector.feed(chunk);
-                sure = score >= bar ? sure + 1 : 0;
-                if (sure >= inARow) {
-                    wokeScore = score; after = 0;
+                float[] scores = detector.feed(chunk);
+                float best = 0, bestBar = 1;
+                for (int w = 0; w < names.length && heardWord < 0; w++) {
+                    boolean heyModel = names[w].equals(HEY_MODEL);
+                    float bar = bar(heyModel ? (strict ? HEY_MUSIC_THRESHOLD : HEY_THRESHOLD) : (strict ? MUSIC_THRESHOLD : THRESHOLD));
+                    sure[w] = scores[w] >= bar ? sure[w] + 1 : 0;
+                    if (sure[w] >= (heyModel ? HEY_IN_A_ROW : IN_A_ROW) + extraSteps) { heardWord = w; wokeScore = scores[w]; }
+                    if (scores[w] / bar > best / bestBar) { best = scores[w]; bestBar = bar; }
+                }
+                if (heardWord >= 0) {
+                    after = 0; heardIndex = heardWord; heardWordName = names[heardWord].replace(".onnx", "");
                     if (AFTER_CHUNKS == 0) { woke = true; break; }
                     continue;
                 }
-                if (score >= .05f) near = Math.max(near, score);
+                if (best >= .05f) near = Math.max(near, best);
                 else if (near > 0) {
-                    Log.i(HomeActivity.TAG, String.format(Locale.ROOT, "wake word: near miss, score %.3f (needs %.2f)", near, bar));
+                    Log.i(HomeActivity.TAG, String.format(Locale.ROOT, "wake word: near miss, score %.3f (needs %.2f)", near, bestBar));
                     near = 0;
                 }
             }
         } finally {
             try { mic.stop(); } catch (IllegalStateException ignored) { }
+            if (echo != null) echo.release();
             mic.release();
             if (woke) clip = clipOf(ring, filled);
         }
@@ -185,7 +271,12 @@ final class WakeWord {
             synchronized (lock) { wanted = false; }
             Log.i(HomeActivity.TAG, String.format(Locale.ROOT, "wake word heard, score %.3f", wokeScore));
             JSONObject wake = new JSONObject();
-            try { wake.put("score", (double) wokeScore); if (clip != null) wake.put("clip", clip); } catch (JSONException ignored) { }
+            try {
+                wake.put("score", (double) wokeScore);
+                if (heardWordName != null) { wake.put("word", heardWordName); wake.put("index", heardIndex); }
+                if (clip != null) wake.put("clip", clip);
+            } catch (JSONException ignored) { }
+            home.wake(); // a dark bedtime screen lights up for the answer
             home.send("wake", wake);
         }
         state(wanted() ? "listening" : "off", null);
@@ -225,15 +316,16 @@ final class WakeWord {
         private static final int CONTEXT = 160 * 3;
         private static final int MEL_BINS = 32, MEL_WINDOW = 76, MEL_STEP = 8, FEATURE = 96, FEATURE_KEEP = 120;
         private final OrtEnvironment env = OrtEnvironment.getEnvironment();
-        private final OrtSession mel, embedding, word;
-        private final String wordInput;
-        private final int wordFrames;
+        private final OrtSession mel, embedding;
+        private final OrtSession[] words;
+        private final String[] wordInputs;
+        private final int[] wordFrames;
         private final List<float[]> startFeatures = new ArrayList<>();
         private final ArrayDeque<float[]> mels = new ArrayDeque<>(), features = new ArrayDeque<>();
         private short[] recent = new short[0];
         private int scored;
 
-        Detector(byte[] melModel, byte[] embeddingModel, byte[] wordModel) throws OrtException {
+        Detector(byte[] melModel, byte[] embeddingModel, byte[]... wordModels) throws OrtException {
             OrtSession.SessionOptions options = new OrtSession.SessionOptions();
             options.setIntraOpNumThreads(1);
             options.setInterOpNumThreads(1);
@@ -243,10 +335,13 @@ final class WakeWord {
             if (engine.equals("nnapi")) options.addNnapi();
             mel = env.createSession(melModel, options);
             embedding = env.createSession(embeddingModel, options);
-            word = env.createSession(wordModel, options);
-            wordInput = word.getInputNames().iterator().next();
-            long[] shape = ((ai.onnxruntime.TensorInfo) word.getInputInfo().get(wordInput).getInfo()).getShape();
-            wordFrames = (int) shape[1];
+            words = new OrtSession[wordModels.length]; wordInputs = new String[wordModels.length]; wordFrames = new int[wordModels.length];
+            for (int i = 0; i < wordModels.length; i++) {
+                words[i] = env.createSession(wordModels[i], options);
+                wordInputs[i] = words[i].getInputNames().iterator().next();
+                long[] shape = ((ai.onnxruntime.TensorInfo) words[i].getInputInfo().get(wordInputs[i]).getInfo()).getShape();
+                wordFrames[i] = (int) shape[1];
+            }
             // Like openWakeWord, the features start out as those of 4 s of faint noise.
             Random random = new Random(1);
             short[] noise = new short[RATE * 4];
@@ -267,8 +362,8 @@ final class WakeWord {
             scored = 0;
         }
 
-        /** Takes the next 80 ms of sound (CHUNK samples); the word's score, 0 to 1 (0 for the first 5, as it settles). */
-        float feed(short[] chunk) throws OrtException {
+        /** Takes the next 80 ms of sound (CHUNK samples); each word's score, 0 to 1 (0 for the first 5, as it settles). */
+        float[] feed(short[] chunk) throws OrtException {
             short[] sound = new short[Math.min(recent.length + CHUNK, CHUNK + CONTEXT)];
             int keep = sound.length - CHUNK;
             System.arraycopy(recent, recent.length - keep, sound, 0, keep);
@@ -280,9 +375,10 @@ final class WakeWord {
             features.addLast(embed(new ArrayList<>(mels)));
             while (features.size() > FEATURE_KEEP) features.removeFirst();
             long t2 = System.nanoTime();
-            float score = score();
+            float[] scores = new float[words.length];
+            for (int i = 0; i < words.length; i++) scores[i] = score(i);
             timing[0] += t1 - t0; timing[1] += t2 - t1; timing[2] += System.nanoTime() - t2;
-            return ++scored <= 5 ? 0f : score;
+            return ++scored <= 5 ? new float[words.length] : scores;
         }
 
         /** Time spent in the three models (for tests), in nanoseconds: spectrogram, features, the word. */
@@ -319,22 +415,26 @@ final class WakeWord {
             }
         }
 
-        private float score() throws OrtException {
-            FloatBuffer input = FloatBuffer.allocate(wordFrames * FEATURE);
+        private float score(int w) throws OrtException {
+            int frames = wordFrames[w];
+            FloatBuffer input = FloatBuffer.allocate(frames * FEATURE);
             Iterator<float[]> last = features.descendingIterator();
-            float[][] rows = new float[wordFrames][];
-            for (int i = wordFrames - 1; i >= 0; i--) rows[i] = last.next();
+            float[][] rows = new float[frames][];
+            for (int i = frames - 1; i >= 0; i--) rows[i] = last.next();
             for (float[] row : rows) input.put(row);
             input.flip();
-            try (OnnxTensor tensor = OnnxTensor.createTensor(env, input, new long[] { 1, wordFrames, FEATURE });
-                 OrtSession.Result result = word.run(Collections.singletonMap(wordInput, tensor))) {
+            try (OnnxTensor tensor = OnnxTensor.createTensor(env, input, new long[] { 1, frames, FEATURE });
+                 OrtSession.Result result = words[w].run(Collections.singletonMap(wordInputs[w], tensor))) {
                 return ((OnnxTensor) result.get(0)).getFloatBuffer().get(0);
             }
         }
 
         @Override
         public void close() {
-            for (OrtSession session : new OrtSession[] { mel, embedding, word }) {
+            for (OrtSession session : new OrtSession[] { mel, embedding }) {
+                try { session.close(); } catch (OrtException ignored) { }
+            }
+            for (OrtSession session : words) {
                 try { session.close(); } catch (OrtException ignored) { }
             }
         }
@@ -366,7 +466,7 @@ final class WakeWord {
             short[] chunk = new short[Detector.CHUNK];
             for (int offset = 0; offset + Detector.CHUNK <= pcm.length; offset += Detector.CHUNK) {
                 System.arraycopy(pcm, offset, chunk, 0, Detector.CHUNK);
-                float score = detector.feed(chunk);
+                float score = detector.feed(chunk)[0];
                 best = Math.max(best, score);
                 if (score >= .5f) steps[0]++;
                 if (score >= .2f) steps[1]++;

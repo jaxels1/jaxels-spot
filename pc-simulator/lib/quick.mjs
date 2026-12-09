@@ -4,6 +4,7 @@
 // milliseconds with a short reply. Anything less clear still goes to the model.
 import { string } from './state.mjs';
 import { spoken, spokenExpression, spokenSum } from './calc.mjs';
+import { localStamp, readAlarm, spokenRepeat } from './alarms.mjs';
 
 const UNITS = { zero: 0, a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
 const TEENS = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
@@ -85,7 +86,7 @@ function listing(kind, alarms, now) {
   const named = (item) => item.label && item.label.toLowerCase() !== kind ? item.label : '';
   const one = (item) => {
     if (kind === 'timer') return `${named(item) ? `the ${timerName(named(item)).toLowerCase()}` : 'one'} with ${left(item.due - now)} left`;
-    if (kind === 'alarm') return `${spokenWhen(item.due, now)}${named(item) ? ` (${named(item)})` : ''}`;
+    if (kind === 'alarm') return `${item.repeat ? `${clock(new Date(item.due))} ${spokenRepeat(item.repeat)}` : spokenWhen(item.due, now)}${named(item) ? ` (${named(item)})` : ''}`;
     return `${named(item) || 'a reminder'} at ${spokenWhen(item.due, now)}`;
   };
   if (waiting.length === 1) {
@@ -119,6 +120,12 @@ export function quickCommand(text, alarms = [], now = new Date()) {
     if (!(total >= 1 && total <= 86400)) return null;
     return { tool: 'set_timer', input: { seconds: total, ...(label ? { label } : {}) },
       reply: `[[nod]] ${timerName(label)} set for ${spokenDuration(total)}.` };
+  }
+  // "Wake me up at 6:30", "set an alarm for 7 every weekday" (lib/alarms.mjs).
+  const alarm = readAlarm(said, +now);
+  if (alarm) {
+    const when = alarm.repeat ? `${clock(new Date(alarm.due))} ${spokenRepeat(alarm.repeat)}` : spokenWhen(alarm.due, now);
+    return { tool: 'set_alarm', input: { when: localStamp(alarm.due), ...(alarm.repeat ? { repeat: alarm.repeat } : {}) }, reply: `[[nod]] Alarm set for ${when}.` };
   }
   const cancel = CANCEL.exec(said);
   if (cancel) {
@@ -236,7 +243,13 @@ export function musicCommand(text, music, askedSong = false) {
   const said = plain(text), loaded = Boolean(music?.track);
   if (WHAT.test(said)) {
     if (!loaded) return { music: 'none', reply: 'Nothing is playing right now.' };
-    const { title, artist } = music.track;
+    const { title, artist, now } = music.track;
+    // A station that sends its song titles (lib/radio.mjs): the song, then the station.
+    if (now) {
+      const [singer, ...song] = now.split(' - ');
+      return { music: 'none', reply: song.length ? `This is ${song.join(' - ')} by ${singer}, on ${title}.` : `This is ${now}, on ${title}.` };
+    }
+    if (artist === 'Radio') return { music: 'none', reply: `This is ${title}. The station doesn't say which song.` };
     return { music: 'none', reply: `This is ${title}${artist ? ` by ${artist}` : ''}.` };
   }
   if (loaded) {

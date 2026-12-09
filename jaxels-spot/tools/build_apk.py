@@ -37,7 +37,8 @@ WORK = ROOT.parent.parent / 'work'
 PACKAGE = 'com.jaxels.spot'
 REPO = 'jaxels1/jaxels-spot'
 ABI = 'armeabi-v7a'
-WAKE_MODELS = ('hey_computer.onnx', 'computer_v2.onnx')  # WakeWord.HEY_MODEL and ANY_MODEL
+WAKE_MODELS = ('hey_computer.onnx', 'computer_v2.onnx', 'alexa.onnx', 'jarvis.onnx', 'hey_nabu.onnx', 'ok_nabu.onnx', 'ok_computer.onnx',
+               'hey_friday.onnx', 'hey_house.onnx', 'wheatley.onnx', 'glados.onnx', 'marvin.onnx')  # WakeWord.WORDS
 EPOCH = (1980, 1, 1, 0, 0, 0)  # fixed timestamps: the same inputs give the same APK
 
 # The brain is whitelisted file by file so nothing personal (keys, chats, memory) can slip into a public release.
@@ -45,6 +46,32 @@ BRAIN_FILES = ['server.mjs', 'package.json']
 BRAIN_DIRS = {'lib': ('.mjs', '.py'), 'public': ('.mjs', '.html', '.css', '.svg', '.png', '.gif', '.json', '.woff2')}
 SECRET_PATTERNS = [re.compile(rb'AIza[0-9A-Za-z_\-]{35}'), re.compile(rb'sk-[A-Za-z0-9]{20,}'),
                    re.compile(rb'gh[pousr]_[A-Za-z0-9]{30,}'), re.compile(rb'-----BEGIN [A-Z ]*PRIVATE KEY-----')]
+# The one private key the brain may carry: AirPlay's public AirPort key (published in 2011, in every open AirPlay
+# receiver; see lib/airplay-key.mjs). Only that file, and only with exactly these contents.
+KNOWN_PUBLIC_KEYS = {'lib/airplay-key.mjs': '9706f921cf0c3651f28c492f9e2e081a8650fd9b95f3c9554085c165fca4d9b1'}
+AIRPLAY_NOTICE = '''
+
+AirPlay (lib/airplay-key.mjs): the AirPort RSA key, from shairport-sync's common.c, https://github.com/mikebrady/shairport-sync
+Copyright (c) James Laird 2013. Further changes and additions (c) Mike Brady 2014--2026. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+ALAC decoding (lib/alac.mjs) follows Apple's open-source ALAC decoder, https://github.com/macosforge/alac
+Copyright (c) 2011 Apple Inc. Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+lib/alac.mjs is a JavaScript rewrite of its decoding steps (adaptive Golomb decoding, the adaptive predictor, stereo
+un-mixing), not a copy of its files.
+'''
 
 
 def fail(message):
@@ -56,6 +83,19 @@ def run(*args, **kwargs):
     if result.returncode:
         fail(f'{Path(str(args[0])).name} failed:\n{result.stdout}{result.stderr}')
     return result.stdout
+
+
+def spotify_part(folder):
+    """librespot for the Spot from the jaxels1/spot-librespot-build run: (binary bytes, licence text), or None."""
+    binary, digest, licence = folder / 'librespot', folder / 'librespot.sha256', folder / 'LICENSE-librespot'
+    if not binary.exists():
+        return None
+    data = binary.read_bytes()
+    if digest.exists() and digest.read_text(encoding='ascii').split()[0] != hashlib.sha256(data).hexdigest():
+        fail(f'{binary} does not match {digest.name}')
+    if data[:4] != b'\x7fELF' or data[18] != 40:  # an ELF for 32-bit ARM
+        fail(f'{binary} is not a 32-bit ARM program')
+    return data, licence.read_text(encoding='utf-8') if licence.exists() else 'MIT License'
 
 
 def wake_parts(folder, build):
@@ -82,8 +122,11 @@ def wake_parts(folder, build):
         'openWakeWord melspectrogram.onnx and embedding_model.onnx (release v0.5.1): Copyright David Scripka,',
         'Apache License 2.0, https://github.com/dscripka/openWakeWord (https://www.apache.org/licenses/LICENSE-2.0)',
         'hey_computer.onnx ("hey computer"): trained for jaxels with the openWakeWord training notebook, Dec 2026',
-        'computer_v2.onnx ("computer", "hey computer"): Home Assistant wake words community collection, MIT License,',
-        'https://github.com/fwartner/home-assistant-wakewords-collection', ''])
+        'computer_v2.onnx, jarvis.onnx (its jarvis_v2), hey_nabu.onnx (hey_nabu_v2), ok_nabu.onnx, ok_computer.onnx,',
+        'hey_friday.onnx, hey_house.onnx, wheatley.onnx, glados.onnx, marvin.onnx (marvin_v2): Home Assistant wake words',
+        'community collection, Copyright (c) 2023 Florian Wartner, MIT License,',
+        'https://github.com/fwartner/home-assistant-wakewords-collection',
+        'alexa.onnx (its alexa_v1): the same collection, Apache License 2.0 (its en/alexa/LICENSE and NOTICE)', ''])
     return jar, libs, models, notices
 
 
@@ -134,6 +177,9 @@ def pack_brain(target):
         if not f.exists():
             fail(f'brain file missing: {f}')
         data = f.read_bytes()
+        known = KNOWN_PUBLIC_KEYS.get(f.relative_to(BRAIN).as_posix())
+        if known and hashlib.sha256(data).hexdigest() == known:
+            continue
         for pattern in SECRET_PATTERNS:
             if pattern.search(data):
                 fail(f'{f.relative_to(BRAIN)} looks like it contains a secret; refusing to package it')
@@ -163,6 +209,7 @@ def main():
     parser.add_argument('--runtime', type=Path, default=WORK / 'spot-runtime' / ABI)
     parser.add_argument('--frames', type=Path, default=ROOT / 'build' / 'bootanimation' / 'part1')
     parser.add_argument('--wake', type=Path, default=WORK / 'oww-downloads')
+    parser.add_argument('--spotify', type=Path, default=WORK / 'librespot-artifact' / 'librespot-armv7-android30')
     parser.add_argument('--keystore', type=Path, default=Path(os.environ.get('JAXELS_KEYSTORE') or WORK / 'spot-signing' / 'jaxels-spot.p12'))
     parser.add_argument('--out', type=Path, default=ROOT / 'dist')
     args = parser.parse_args()
@@ -196,6 +243,7 @@ def main():
         '--target-sdk-version', 30, '-o', base, build / 'res.zip')
 
     wake_jar, wake_libs, wake_models, wake_notices = wake_parts(args.wake, build)
+    spotify = spotify_part(args.spotify)
 
     # Java to dex.
     sources = sorted(gen.rglob('*.java')) + sorted((LAUNCHER / 'java').rglob('*.java'))
@@ -225,7 +273,12 @@ def main():
         notices = args.runtime / 'THIRD_PARTY_NOTICES.txt'
         if not notices.exists():
             fail(f'{notices} is missing; rebuild the runtime with tools/node_runtime.py build')
-        out.writestr(entry('assets/THIRD_PARTY_NOTICES.txt', True), notices.read_bytes() + wake_notices.encode('utf-8'))
+        spotify_notice = b''
+        if spotify:
+            spotify_notice = ('\n\nlibrespot (Spotify Connect, libjxspotify.so), https://github.com/librespot-org/librespot\n'
+                              + spotify[1]).encode('utf-8')
+            out.writestr(entry(f'lib/{ABI}/libjxspotify.so', True), spotify[0])
+        out.writestr(entry('assets/THIRD_PARTY_NOTICES.txt', True), notices.read_bytes() + wake_notices.encode('utf-8') + spotify_notice + AIRPLAY_NOTICE.encode('utf-8'))
         for model_name, data in wake_models.items():
             out.writestr(entry(f'assets/wake/{model_name}', True), data)
         for lib in libs:
@@ -249,6 +302,7 @@ def main():
             'certificateSha256': cert.group(1) if cert else None}
     (args.out / 'jaxels-spot.json').write_text(json.dumps(meta, indent=2) + '\n', encoding='utf-8')
     print(f'jaxels-spot {name} ({code}): {apk} {apk.stat().st_size / 1e6:.1f} MB')
+    print(f'  Spotify Connect: {"librespot " + str(len(spotify[0]) // 1_000_000) + " MB" if spotify else "not included (no --spotify build)"}')
     print(f'  brain files {count}, native libs {len(libs) + len(wake_libs)}, loading frames {len(frames)}, wake models {", ".join(WAKE_MODELS)}')
     print(f'  sha256 {digest}')
 

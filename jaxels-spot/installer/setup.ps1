@@ -49,10 +49,11 @@ $roles = Invoke-Adb shell dumpsys role
 if ($roles -match "android.app.role.HOME[\s\S]{0,200}?holders=$pkg") { Write-Ok 'jaxels is the home app' }
 else { Write-Warn 'could not confirm the home role; press Home on the Spot and pick jaxels, Always' }
 
-Write-Step 'Microphone, camera, screen'
-foreach ($p in 'RECORD_AUDIO', 'CAMERA') { Invoke-Adb shell pm grant $pkg "android.permission.$p" | Out-Null }
+Write-Step 'Microphone, camera, Wi-Fi list, screen'
+# Location: Android shows the Wi-Fi networks nearby (the settings page's Wi-Fi picker) only to apps that have it.
+foreach ($p in 'RECORD_AUDIO', 'CAMERA', 'ACCESS_FINE_LOCATION') { Invoke-Adb shell pm grant $pkg "android.permission.$p" | Out-Null }
 Invoke-Adb shell settings put global stay_on_while_plugged_in 7 | Out-Null
-Write-Ok 'microphone and camera granted; screen stays on while plugged in'
+Write-Ok 'microphone, camera and location (for the Wi-Fi list) granted; screen stays on while plugged in'
 
 Write-Step 'Brain'
 Invoke-Adb shell am start -a android.intent.action.MAIN -c android.intent.category.HOME | Out-Null

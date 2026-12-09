@@ -12,6 +12,11 @@ import { createMicScreen } from './mic-screen.mjs';
 import { TextPerformer, cueFilter, firstImpression, parseCue } from './performance.mjs';
 import { Screen, listItems, numberIn, parseScreenCue } from './screen.mjs';
 import { normalizeGesture, tuneExpression } from './agent-eyes.mjs';
+import { createBedtime } from './bedtime.mjs';
+import { createGlance } from './glance.mjs';
+import { createNightClock, levels, stepForLux } from './night-clock.mjs';
+import { createRinger } from './ring.mjs';
+import { createSleepSounds } from './sleep-sounds.mjs';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('face'); canvas.tabIndex = 0;
@@ -23,12 +28,14 @@ const state = { settings: null, expressions: builtins, alarms: [], memory: [] };
 const startup = matchMedia('(prefers-reduced-motion: reduce)');
 let online = false, muted = false, night = false, privateCamera = false, played = false, serviceState = 'idle';
 let currentTurn = '', reply = null, nativeUser = null, shown = null, alarmTimer, listenAgain = false;
+let ringer = null; // public/ring.mjs, made once the page is up
 // How loud the voice was that last asked jaxels something (endpoint.mjs, nearGate): the follow-up window's bar.
 let lastVoice = 0;
 let capture = null, recognition = null, offline = false, handsFree = false, readyNative = false, nativeOpening = null;
 let camera = null, wakeCooldown = 0, lastInteraction = performance.now();
 // The wake phrase on the Spot: what the launcher was last asked to listen for ('' = not listening), and until when the
 // chime it plays when it hears it must not count as you speaking.
+let wakeSensitivity = null, bedtime = null;
 let wakeAsked = null, wakeStrict = false, wakeHey = null, chimeUntil = 0, music = null, playerView = null, menuPulled = false;
 // Microphone mode (below, at askedMicMode): { phase: waiting | connecting | on | ending, muted }, or null.
 let micState = null, micCovered = false, micWaiting = 0, micEnding = 0;
@@ -128,8 +135,8 @@ requestShellReady();
 function updateFace(force = false) {
   const busy = Boolean(currentTurn || performer.busy || searches.size || works.size || played || audio.pending || ['thinking', 'speaking'].includes(serviceState));
   lease.setBusy(busy);
-  $('interrupt').disabled = !(busy || capture || alarmTimer);
-  const mode = muted ? 'muted' : alarmTimer ? 'alarm' : capture ? 'listening' : searches.size ? 'browsing' : works.size ? 'thinking' : played || textActing ? 'speaking' : serviceState !== 'idle' ? serviceState :
+  $('interrupt').disabled = !(busy || capture || alarmOn());
+  const mode = muted ? 'muted' : alarmOn() ? 'alarm' : capture ? 'listening' : searches.size ? 'browsing' : works.size ? 'thinking' : played || textActing ? 'speaking' : serviceState !== 'idle' ? serviceState :
     handsFree && readyNative ? 'listening' : night || Number($('ambient').value) < 15 || performance.now() - lastInteraction > 240000 ? 'night' :
     activeTimer ? 'timer' : 'idle';
   if (mode !== baseMode && (mode === 'muted' || mode === 'night')) { lease.clear(); shown = null; }
@@ -148,7 +155,8 @@ function updateFace(force = false) {
       sendShell('reaction', shown.visual);
     }
   }
-  syncWake(); music?.duck();
+  syncWake(); music?.duck(); bedtime?.tick();
+  if (!['idle', 'night'].includes(mode)) hideNightClock();
   // With music loaded, the player is in front while jaxels is idle; while it listens, thinks or talks, the player dims
   // and the eyes pop up over it. A menu takes the player away. Without music nothing here changes the eyes.
   if (playerView) playerView.want(!music.track || micState || quickOpen || powerOpen || menuPulled ? 'off'
@@ -159,16 +167,32 @@ function updateFace(force = false) {
 // On the Spot, the launcher listens for the wake phrase (WakeWord: openWakeWord, on the Spot itself, nothing sent anywhere)
 // whenever jaxels can be woken: not while it records, speaks or rings an alarm, and never while muted, so only one of
 // them holds the microphone and jaxels never wakes itself. An empty phrase in the settings turns it off.
+let monitoring = false, wakeDetect = true;
+// The baby monitor (server.mjs /api/monitor): while a paired phone listens, the launcher hands over what the wake
+// word's microphone hears and this page sends it on; a mark on the screen shows someone is listening.
+function monitorListeners(count) {
+  const on = count > 0 && spot && !remote;
+  $('monitor-mark').hidden = !(count > 0) || remote;
+  if (on === monitoring) return;
+  monitoring = on; native('monitor', on); log(on ? 'Baby monitor: a phone is listening' : 'Baby monitor: no one is listening'); syncWake();
+}
 function syncWake() {
   if (!spot || remote) return;
   const phrase = String(state.settings?.wakePhrase || '').trim();
-  const want = phrase && online && !muted && !micState && !capture && !handsFree && !played && !audio.pending && !alarmTimer ? phrase : '';
+  // The baby monitor also needs the wake word's microphone while a phone listens, with detection off if the word is off.
+  const want = (phrase || monitoring) && online && !muted && !micState && !capture && !handsFree && !played && !audio.pending && !alarmOn() ? phrase || 'monitor' : '';
+  if (Boolean(phrase) !== wakeDetect) { wakeDetect = Boolean(phrase); native('wakeDetect', wakeDetect); }
   // While music plays, its singing can sound like the wake word: the launcher then needs to be surer (WakeWord.strict).
   const strict = Boolean(music?.track && music.element && !music.element.paused);
   if (strict !== wakeStrict) { wakeStrict = strict; native('wakeStrict', strict); }
   // "Require hey" in the settings: only "hey computer" wakes it; off, plain "computer" does too (WakeWord.needsHey).
   const hey = state.settings?.wakeNeedsHey === true;
   if (hey !== wakeHey) { wakeHey = hey; native('wakeHey', hey); }
+  // The chosen wake words (lib/wake-words.mjs), up to two, heard together (WakeWord.words).
+  const words = (state.settings?.wakeWords?.words || []).map((word) => `${word}.onnx`).join(',');
+  if (words !== wakeWordList) { wakeWordList = words; native('wakeWords', words); }
+  const sensitivity = state.settings?.wakeSensitivity || 'normal';
+  if (sensitivity !== wakeSensitivity) { wakeSensitivity = sensitivity; native('wakeSensitivity', sensitivity); }
   if (want === wakeAsked) return;
   wakeAsked = want;
   native('wakeListen', want);
@@ -231,17 +255,32 @@ function syncMicScreen() {
 
 // clip is the sound around the word from the Spot's launcher: while jaxels listens, the home server's Whisper checks the
 // word is really in it (server.mjs, /api/wake-check). If not, listening stops quietly and nothing is asked.
+// False wakes (the check turned the word away, or nothing was said after it) come in runs: a TV show, a video on a
+// phone. Two within ten minutes make the wake word surer for the next ten (WakeWord.backoff); real wakes are unaffected.
+const falseWakes = [];
+let wokeAt = 0;
+function falseWake(why) {
+  const now = Date.now();
+  falseWakes.push(now);
+  while (falseWakes.length && now - falseWakes[0] > 600_000) falseWakes.shift();
+  log(`Wake phrase · false wake (${why})`);
+  if (falseWakes.length >= 2) { native('wakeBackoff', 600); log('Wake phrase · surer for 10 minutes after false wakes'); falseWakes.length = 0; }
+}
+
 function heardWakePhrase(clip, score) {
   if (micState) return;
+  ringer?.stop('wake word');
+  wokeAt = Date.now();
   chimeUntil = performance.now() + 400;
   void audio.chime().catch(() => {});
   void startCapture(true);
   const recording = capture;
   if (!clip || !recording) return;
   const scored = Number.isFinite(score) ? `score ${score.toFixed(2)}` : 'heard';
-  recording.wakeCheck = api('wake-check', { clip }).then((result) => {
+  recording.wakeCheck = api('wake-check', { clip, word: wokenBy.word }).then((result) => {
     if (!result.checked || result.heard) { log(`Wake phrase · ${scored}${result.checked ? ', confirmed' : ''}`); return true; }
     log(`Wake phrase · ${scored}, not confirmed: ignored`);
+    falseWake('the word was not in it');
     if (capture === recording) { discardCapture(); setMode('idle'); }
     return false;
   }, () => true);
@@ -281,10 +320,14 @@ const audio = new AudioIO(onMic, (playing) => {
   else speechGap = setTimeout(() => setPlayed(false), 450);
   if (!playing && !audio.pending) afterSpeech.splice(0).forEach((fn) => fn());
 }, (message) => { note(message, true); log(message); }, (sample) => sendShell('speech-motion', sample));
+// Sleep sounds (public/sleep-sounds.mjs): on the speaker's own page; much quieter while jaxels listens or rings, quieter
+// while it talks, like music.
+const sleepSounds = remote ? null : createSleepSounds({ audio, log,
+  level: () => (capture || alarmOn() ? .1 : played || audio.pending ? .3 : 1) });
 // Music (public/music.mjs) plays on the Spot's own page only, never on a paired phone. It is much quieter while jaxels
 // listens or rings, and quieter while it talks.
 music = new MusicPlayer({ api, log, note,
-  level: () => audio.volume * (capture || alarmTimer ? .1 : played || audio.pending || currentTurn ? .25 : 1),
+  level: () => audio.volume * (capture || alarmOn() ? .1 : played || audio.pending || currentTurn ? .25 : 1),
  });
 music.onState = () => syncWake();
 
@@ -458,7 +501,9 @@ async function submit(input) {
   // The Spot's system voice is Android's text-to-speech engine; LineageOS has none, so Gemini speaks instead.
   const voice = spot && state.settings?.tts.service === 'browser' && !native('ttsReady') && state.settings?.providers?.gemini?.hasKey ? 'gemini' : undefined;
   // The volume goes along, so "turn it up" starts from where it is (lib/device.mjs).
-  try { await api('turn', { ...input, turn, speak: !remote, voice, volume: Number($('volume').value) }); }
+  const second = wokenBy.index === 1 ? state.settings?.wakeWords?.second : 'same';
+  wokenBy = { word: '', index: 0 };
+  try { await api('turn', { ...input, turn, speak: !remote, voice, volume: Number($('volume').value), ...(second && second !== 'same' ? { assistant: second } : {}) }); }
   catch (error) { if (currentTurn === turn) { currentTurn = ''; note(error.message, true); setMode('idle'); } }
 }
 
@@ -543,6 +588,7 @@ async function finishCapture() {
   capture = null;
   if (!offline && !handsFree) audio.stopMic();
   buttonSpeech(false);
+  audio.done();
   // Someone asked something: their loudness sets the follow-up window's bar. A follow-up keeps the bar it passed.
   if (!recording.followUp && recording.voiceCount >= 4) lastVoice = recording.voiceSum / recording.voiceCount;
   setMode('thinking');
@@ -624,8 +670,10 @@ function setVolume(value) {
 // off or restarting waits for the turn's end and then until "Bye!" has been heard (powerAfterReply, in 'done').
 // Only the Spot itself does it; the PC simulator says so instead.
 let powerAfterReply = '';
-function deviceRequest({ volume, power: action }) {
+function deviceRequest({ volume, power: action, bedtime: when, update }) {
+  if (update === 'check' && spot) { native('checkForUpdates'); log('Update check from Home Assistant'); }
   if (Number.isFinite(volume)) { changeVolume(volume); if (spot) native('setVolume', Number($('volume').value)); }
+  if (when === 'night') bedtime?.goodnight(); else if (when === 'morning') bedtime?.goodMorning();
   if (action === 'off' || action === 'restart') powerAfterReply = action;
 }
 function powerWhenQuiet(action) {
@@ -638,10 +686,41 @@ function powerWhenQuiet(action) {
   setTimeout(go, 300);
 }
 
+// The brain asks the Spot's own page for what only the launcher can do (server.mjs askSpot): the Wi-Fi picker on the
+// settings page (WifiPicker.java). The answer goes straight back; nothing of it is shown or logged here.
+function answerSpot({ id, kind, ssid, password }) {
+  const calls = { 'wifi-list': ['wifiNetworks'], 'wifi-join': ['wifiJoin', ssid, password || ''], 'wifi-forget': ['wifiForget', ssid] };
+  const [method, ...args] = calls[kind] || [];
+  let result = null, error = '';
+  if (!method) error = 'Unknown request.';
+  else if (typeof window.JaxelsSpot?.[method] !== 'function') error = 'This jaxels app on the Spot is too old for the Wi-Fi list: update it.';
+  else {
+    try { result = JSON.parse(native(method, ...args) || '{}'); error = result.error || ''; }
+    catch (problem) { error = problem.message; }
+  }
+  void api('spot-answer', { id, result, error }).catch(() => {});
+}
+
+// An alarm or timer rings until stopped (public/ring.mjs, ringer); a reminder chimes once and is said.
+let ringVolumeBefore = null;
+/** Your own short sounds, decoded ahead in the speaker's page (audio.useSound). */
+function loadOwnSounds() {
+  if (remote) return;
+  for (const kind of ['wake', 'volume', 'done', 'announce']) void audio.useSound(kind, state.sounds?.includes(kind) ? `/api/alarm-sound?kind=${kind}&v=${Date.now()}` : null);
+}
+/** Your own sound for a kind of alarm: its own, else the alarm's, else none (the built-in tone). */
+function soundFor(kind) {
+  const saved = state.sounds || (state.hasAlarmSound ? ['alarm'] : []);
+  const pick = saved.includes(kind) ? kind : saved.includes('alarm') ? 'alarm' : '';
+  return pick ? `/api/alarm-sound?kind=${pick}` : null;
+}
+function alarmOn() { return Boolean(alarmTimer || ringer?.ringing); }
 function playAlarm(alarm) {
-  clearTimeout(alarmTimer); alarmTimer = setTimeout(() => { alarmTimer = null; updateFace(true); }, 3000);
   useStandardFace(); note(`${alarm.kind} · ${alarm.label}`); log(`${alarm.kind} fired · ${alarm.label}`);
-  const sound = state.hasAlarmSound ? fetch('/api/alarm-sound').then(async (response) => {
+  if (alarm.kind !== 'reminder' && ringer) { wake(); ringer.ring(alarm); updateFace(true); void companion.refreshRecords(); return; }
+  clearTimeout(alarmTimer); alarmTimer = setTimeout(() => { alarmTimer = null; updateFace(true); }, 3000);
+  const source = soundFor('reminder');
+  const sound = source ? fetch(source).then(async (response) => {
     if (!response.ok) throw new Error('Custom alarm sound is unavailable.');
     await audio.playBlob(await response.blob());
   }).catch(() => audio.tone()) : audio.tone();
@@ -704,6 +783,8 @@ function receive(event) {
       break;
     case 'search_result': staged(() => { showSearchResult(bubble('assistant', data.answer), data); textPerformance(data.answer, data); scrollTalk(); }); break;
     case 'done': {
+      // Woken, then nothing said: a false wake (falseWake).
+      if (data.quiet && wokeAt && Date.now() - wokeAt < 20_000) { wokeAt = 0; falseWake('nothing was said'); } else if (!data.quiet) wokeAt = 0;
       const asked = /\?["'”’)]*\s*$/.test(reply?.textContent || '');
       performer.finish(); staged(() => { searches.clear(); works.clear(); updateFace(); });
       // Once the last word is heard, the eyes hand the turn over: eye contact, held longer with a tilt after a question.
@@ -721,7 +802,7 @@ function receive(event) {
         listenAgain = false;
         const until = performance.now() + 60000; // a long answer is still being said after the turn is done
         const again = () => {
-          if (capture || muted || currentTurn || micState || alarmTimer) return;
+          if (capture || muted || currentTurn || micState || alarmOn()) return;
           if (played || audio.pending || performer.busy) { if (performance.now() < until) setTimeout(again, 200); return; }
           void startCapture(true, followUp);
         };
@@ -732,15 +813,26 @@ function receive(event) {
     case 'listen-again': listenAgain = !remote; break;
     case 'device': if (!remote) deviceRequest(data); break;
     case 'screen': if (!remote) screen.steps(data); break;
+    case 'sleep': if (!remote && sleepSounds) { if (data.stop) sleepSounds.stop(); else void sleepSounds.play([data.kind, data.also].filter(Boolean), data.minutes * 60_000); } break;
+    case 'monitor': monitorListeners(Number(data.listeners) || 0); break;
+    case 'sounds': state.sounds = data.sounds || []; state.hasAlarmSound = state.sounds.includes('alarm'); loadOwnSounds(); break;
+    case 'glance': if (!remote) { if (data.kind) void glance?.open(data.kind); else glance?.close(); } break;
+    // Home Assistant's Announce (lib/ha-mqtt.mjs): the chime, then the words in jaxels' voice.
+    case 'announce': if (!remote && data.text) { wake(); bedtime?.tick(); void audio.announceSound().catch(() => {}); audio.enqueue({ text: String(data.text).slice(0, 200) }); note(`Announcement · ${data.text}`); log('Announcement from Home Assistant'); } break;
     case 'error': powerAfterReply = ''; resetPerformance(); searches.clear(); currentTurn = ''; note(data.message, true); log(data.message); setMode('idle');
       if (baseMode !== 'muted') sendShell('gesture', { gesture: 'droop', strength: .5, duration_ms: 1200, source: 'auto' });
       if (data.title && spot && !remote) sendShell('notice', { text: data.title, subtitle: data.hint, ms: 6000 });
       break;
     case 'log': log(data.text); break;
     case 'internet': state.internet = data; companion.showInternet(data); break;
+    case 'spot-ask': if (spot) answerSpot(data); break;
     case 'settings':
       if (data.player && state.settings) { state.settings.player = data.player; playerView?.style(data.player); }
       if (typeof data.wakeNeedsHey === 'boolean' && state.settings) { state.settings.wakeNeedsHey = data.wakeNeedsHey; syncWake(); }
+      if (data.bedtime && state.settings) { state.settings.bedtime = data.bedtime; bedtime?.tick(); }
+      if (data.wakeSensitivity && state.settings) { state.settings.wakeSensitivity = data.wakeSensitivity; syncWake(); }
+      if (typeof data.language === 'string' && state.settings) state.settings.language = data.language;
+      if (data.wakeWords && state.settings) { state.settings.wakeWords = data.wakeWords; syncWake(); }
       break;
     case 'voice_error':
       note(data.message, true);
@@ -760,6 +852,9 @@ function receive(event) {
         wakeCooldown = performance.now() + 1500; heardWakePhrase();
       }
       break;
+    case 'spotify': if (!remote) music.spotify(data); break;
+    case 'airplay': if (!remote) music.airplay(data); break;
+    case 'ring': ringer?.stop(data.stop || 'stopped'); break;
     case 'music':
       if (remote) break;
       if (data.action === 'lyrics' || data.action === 'cover') playerView?.lyrics(data.action === 'lyrics');
@@ -806,6 +901,23 @@ async function showBrowserPanel() {
     sendShell('qr-code', { matrix: qrMatrix(pair.url), text: `${pair.address}:${pair.port}`, subtitle: `Code ${pair.code.slice(0, 3)} ${pair.code.slice(3)}` });
     displayExpression(null, 120000, { action: 'qr' });
   } catch (error) { note(error.message, true); log(error.message); }
+}
+
+// First run: while jaxels is not set up, the Spot offers its settings page by itself (the QR code and pairing code),
+// a little after boot and then every few minutes while nobody is using it, until Settings, Assistant is saved.
+let setupTimer = 0;
+function setupPrompt() {
+  clearTimeout(setupTimer);
+  if (!spot || remote) return;
+  setupTimer = setTimeout(async () => {
+    try { const fresh = await api('state'); state.setup = fresh.setup; state.settings = fresh.settings; } catch {}
+    if (!state.setup?.needed) return;
+    if (['idle', 'night'].includes(baseMode) && !quickOpen && !(music?.track && music.element && !music.element.paused)) {
+      note('Scan the code with your phone to set jaxels up.');
+      void showBrowserPanel();
+    }
+    setupPrompt();
+  }, state.setup?.needed && !setupTimer ? 9000 : 180000);
 }
 
 function replayBoot(fromLoading = false) {
@@ -880,19 +992,19 @@ function showLevel(element) {
   element.setAttribute('aria-valuetext', `${Math.round(value)}%`);
   element.classList.toggle('covered', value > 22);
 }
-// The thinking switch: Auto has the cloud think and the home server speak (and take over when the cloud fails), Local
-// always uses the home server, Cloud never.
-// The settings page can change it too, so the menu asks the brain for the current choice each time it shows.
+// The assistant switch: Cloud (the cloud answers, the home server is not used) or Local (the home server answers).
+// An older choice, Auto, shows neither until one is picked. The settings page can change it too, so the menu asks the
+// brain for the current choice each time it shows.
 function showBrain() {
-  const use = state.settings?.homeServer?.use || 'auto';
+  const use = state.settings?.homeServer?.use || 'cloud';
   radial.querySelectorAll('[data-brain]').forEach((button) => button.setAttribute('aria-checked', String(button.dataset.brain === use)));
 }
 async function setBrain(use) {
   if (use === 'local' && !state.settings?.homeServer?.url) { note('Set the home server’s address in Settings first.', true); return; }
   try {
     const { settings } = await api('settings', { homeServer: { use } });
-    state.settings = settings; showBrain();
-    note({ auto: 'Auto: the cloud thinks, the home server speaks and is the backup.', local: 'Local: every answer comes from the home server.', cloud: 'Cloud: the home server is not used.' }[use]);
+    state.settings = settings; showBrain(); companion.showAssistant();
+    note({ local: 'Local: every answer comes from the home server.', cloud: 'Cloud: the cloud answers; the home server is not used.' }[use]);
   } catch (error) { note(error.message, true); }
 }
 function syncControls() {
@@ -900,7 +1012,7 @@ function syncControls() {
   for (const [name, on] of Object.entries(pressed)) radial.querySelector(`[data-quick=${name}]`).setAttribute('aria-pressed', String(on));
   radial.querySelectorAll('[data-slider]').forEach(showLevel);
   showBrain();
-  void api('state').then(({ settings }) => { if (settings) { state.settings = settings; showBrain(); } }).catch(() => {});
+  void api('state').then(({ settings, sounds }) => { if (settings) { state.settings = settings; showBrain(); } state.sounds = sounds || []; loadOwnSounds(); }).catch(() => {});
 }
 radial.querySelectorAll('[data-slider]').forEach((element) => {
   const slider = sliders[element.dataset.slider];
@@ -995,6 +1107,9 @@ function releasePointer(event, cancelled = false) {
     else sendShell('menu', { open: false, velocity: cancelled ? 0 : velocity });
     return;
   }
+  // A sideways swipe on the face opens the glance screens (public/glance.mjs): weather, rain map, calendar, home.
+  const sideways = (event.clientX - gesture.x) * gesture.scale, upDown = (event.clientY - gesture.y) * gesture.scale;
+  if (!cancelled && !gesture.edge && Math.abs(sideways) > 70 && Math.abs(sideways) > Math.abs(upDown) * 1.4) { glance?.swipe(sideways < 0 ? 1 : -1); return; }
   if (cancelled || gesture.edge || Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) * gesture.scale > 22) return;
   // On the Spot a tap talks, like the action button on a smart speaker: tap, speak, and it stops listening when you
   // stop talking. Tapping while it listens sends right away; tapping while it talks or thinks stops it.
@@ -1023,7 +1138,7 @@ document.addEventListener('keydown', (event) => {
 
 $('push').onclick = () => { void (capture ? finishCapture() : startCapture()); };
 $('mute').onclick = toggleMute;
-$('interrupt').onclick = () => { clearTimeout(alarmTimer); alarmTimer = null; updateFace(true); void interrupt(); };
+$('interrupt').onclick = () => { clearTimeout(alarmTimer); alarmTimer = null; ringer?.stop('stopped'); updateFace(true); void interrupt(); };
 // The boop follows a deliberate volume change (a button press, a slider let go), never a sync from the system.
 function boop() { if (!remote) void audio.boop().catch(() => {}); }
 function changeVolume(value) {
@@ -1125,10 +1240,94 @@ onSpot('mic', ({ state: phase, reason }) => {
   const why = phase === 'failed' ? MIC_TROUBLE[reason] || 'Microphone mode stopped.' : reason === 'relay-lost' ? 'The PC stopped taking the microphone.' : '';
   if (why) { note(why, phase === 'failed'); micScreen?.flash(why); } else micScreen?.hide();
 });
-onSpot('resume', () => { wake(); updateFace(true); });
+onSpot('monitor-sound', ({ pcm }) => { if (monitoring && !muted && pcm) void api('monitor/sound', { pcm }).catch(() => {}); });
+onSpot('resume', () => { wake(); updateFace(true); bedtime?.touched(); });
+onSpot('bedtime', ({ fallback }) => { if (fallback) bedtime?.fellBack(); });
+
+// Glance screens (public/glance.mjs, lib/glance.mjs) over the face.
+const glance = !remote && $('glance') ? createGlance({ element: $('glance'), fetchJson: (path) => api(path), post: (path, input) => api(path, input), log,
+  onChange: (open) => { lastInteraction = performance.now(); updateFace(true); } }) : null;
+// Bedtime (public/bedtime.mjs): only on the Spot (or ?spot), never on a phone's settings page or the PC simulator.
+// A tap on the dark screen shows the time, dim, for a few seconds.
+// The night clock (public/night-clock.mjs) in the chosen style; its brightness is the chosen step, or with Auto the
+// room's light from the Spot's light sensor (off the Spot, a lamp-lit room).
+let nightClockTimer = 0;
+const nightClock = $('night-clock') ? createNightClock({ element: $('night-clock'), nextAlarm: () => { const left = nextAlarmIn(); return Number.isFinite(left) ? Date.now() + left : null; } }) : null;
+function nightStep() {
+  const level = state.settings?.bedtime?.level ?? 'auto';
+  if (level !== 'auto') return Number(level);
+  const lux = typeof window.JaxelsSpot?.roomLight === 'function' ? Number(window.JaxelsSpot.roomLight()) : 40;
+  return stepForLux(lux);
+}
+/** Shows the night clock and returns the backlight it wants (0 to 1). */
+function showNight() {
+  const { backlight, glow } = levels(nightStep());
+  nightClock?.show(state.settings?.bedtime?.clock || 'eyes', glow);
+  document.documentElement.style.setProperty('--night-backlight', String(backlight));
+  return backlight;
+}
+function showNightClock(ms) {
+  showNight();
+  clearTimeout(nightClockTimer); nightClockTimer = setTimeout(hideNightClock, ms);
+}
+function hideNightClock() { clearTimeout(nightClockTimer); nightClock?.hide(); }
+if (!remote) ringer = createRinger({ audio, panel: $('ring'), soundFor, log,
+  // An alarm ended with the Stop button or a tap: the morning briefing (lib/morning.mjs), said and with the weather shown.
+  onStop(alarm, reason) {
+    if (alarm.kind !== 'alarm' || reason !== 'stopped') return;
+    setTimeout(() => void api('morning', {}).then(({ text, weather }) => {
+      if (!text) return;
+      if (weather) void glance?.open('weather');
+      audio.enqueue({ text });
+    }).catch(() => {}), 900);
+  },
+  loudFor: (kind) => Number(state.settings?.ring?.[kind]) || 0,
+  // A set loudness: the speaker goes there for the ringing (on the Spot, Android's own volume), then back to where it was.
+  loud(percent) {
+    if (percent) { ringVolumeBefore ??= Number($('volume').value); if (spot) native('setVolume', percent); else audio.setVolume(percent / 100); }
+    else if (ringVolumeBefore !== null) { const was = ringVolumeBefore; ringVolumeBefore = null; setVolume(was); if (spot) native('setVolume', was); }
+  },
+  onChange: () => updateFace(true),
+  snooze: (alarm) => void api('alarm/snooze', { label: alarm.label, minutes: 9 }).then(({ reply }) => { if (reply) note(reply); void companion.refreshRecords(); }).catch((error) => note(error.message, true)) });
+// Sunrise (bedtime): the ten minutes before an alarm, the dark screen warms up like a sky at dawn.
+function nextAlarmIn() {
+  const now = Date.now(), next = (state.alarms || []).filter((item) => item.kind === 'alarm' && !item.fired && item.due > now).map((item) => item.due).sort((a, b) => a - b)[0];
+  return next ? next - now : Infinity;
+}
+function showSunrise(part) {
+  const sky = $('sunrise');
+  if (!sky) return;
+  if (part === null) { if (!sky.hidden) sky.hidden = true; return; }
+  sky.hidden = false; sky.style.setProperty('--rise', String(Math.max(0, Math.min(1, part)).toFixed(3)));
+}
+if (spot && !remote) {
+  bedtime = createBedtime({
+    sunrise: { next: nextAlarmIn, show: showSunrise },
+    settings: () => state.settings?.bedtime,
+    busy: () => !['idle', 'night', 'timer'].includes(baseMode) || quickOpen || powerOpen || menuPulled || Boolean(capture || micState) || screen.kind === 'camera' || Boolean(glance?.kind),
+    screen: (mode) => {
+      if (typeof window.JaxelsSpot?.screen === 'function') native('screen', mode);
+      else { document.documentElement.classList.toggle('bedtime-dark', mode === 'off' || mode === 'dark'); document.documentElement.classList.toggle('bedtime-night', mode.startsWith('night:')); }
+    },
+    showClock: showNightClock,
+    night: { show: showNight, hide: hideNightClock },
+    log,
+  });
+  // A tap on the night clock brings the face back (the screen is on, so the page gets the tap, not the launcher).
+  document.addEventListener('pointerdown', (event) => {
+    if (bedtime.clock) { event.stopPropagation(); event.preventDefault(); bedtime.tapped(); wake(); updateFace(true); }
+  }, true);
+  // Off the Spot (?spot in a browser), a tap on the stand-in cover does what the launcher's cover does.
+  document.addEventListener('pointerdown', () => {
+    if (document.documentElement.classList.contains('bedtime-dark')) { document.documentElement.classList.remove('bedtime-dark'); bedtime.touched(); }
+  }, true);
+}
 // The launcher heard the wake phrase. It has already let the microphone go and stopped listening.
-onSpot('wake', ({ clip, score } = {}) => {
+// Which wake word woke it: the second can send the request to the other assistant (settings wakeWords.second).
+let wakeWordList = null, wokenBy = { word: '', index: 0 };
+onSpot('wake', ({ clip, score, word = '', index = 0 } = {}) => {
   wakeAsked = null;
+  wokenBy = { word, index };
   if (!muted && !capture && !handsFree && online) { lastInteraction = performance.now(); wake(); heardWakePhrase(clip, score); }
   syncWake();
 });
@@ -1173,6 +1372,8 @@ $('camera-accept').onclick = () => { void useCamera(true).catch((error) => note(
 $('camera-decline').onclick = () => { void useCamera(false).catch((error) => note(error.message, true)); };
 $('camera-dialog').addEventListener('cancel', () => { void useCamera(false).catch(() => {}); });
 
+// The voice speaks the reply language (settings, lib/language.mjs); English needs nothing.
+audio.language = () => { const lang = String(state.settings?.language || '').trim(); return /^en(?![a-z])/i.test(lang) ? '' : lang; };
 setVolume(localStorage.getItem('jaxels-volume') ?? 75); updateFace(true);
 setInterval(() => updateFace(), 2000);
 const events = new EventSource(`/api/events?client=${client}`);
@@ -1183,4 +1384,8 @@ events.onerror = () => {
   if (spot) setTimeout(() => { if (!online) location.reload(); }, 9000);
   $('connection').dataset.online = 'false'; $('connection').lastElementChild.textContent = 'Reconnecting';
 };
-void companion.load().then(() => { playerView?.style(state.settings?.player); return replayBoot(spot); }).catch((error) => { note(error.message, true); handOff(); });
+void companion.load().then(() => { playerView?.style(state.settings?.player); setupPrompt();
+  // Spotify already playing when the page (re)loads picks up where it is.
+  if (!remote && state.spotify?.now) music.spotify({ action: 'play', ...state.spotify.now });
+  else if (!remote && state.airplay?.now) music.airplay({ action: 'play', ...state.airplay.now });
+  return replayBoot(spot); }).catch((error) => { note(error.message, true); handOff(); });

@@ -33,6 +33,7 @@ public final class BrainService extends Service {
     /** Where the flash zip puts the runtime. Used if Android will not run the copy from an updated app's own folder. */
     static final String SYSTEM_LIBS = "/system/priv-app/JaxelsSpot/lib/arm";
     private static Process node;
+    private static android.net.wifi.WifiManager.MulticastLock multicast;
     private static Thread keeper;
     private static volatile boolean stopping;
     /** Node reads the time zone once, from TZ: a new zone in Android's settings restarts the brain to pick it up. */
@@ -44,21 +45,34 @@ public final class BrainService extends Service {
         @Override public void onAvailable(Network network) { Clock.check(BrainService.this); }
     };
 
+    /** A foreground service that may use the microphone: the wake word keeps working with the screen off (bedtime). */
+    private void foreground() {
+        Notification note = new Notification.Builder(this, "brain").setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("jaxels is running").setOngoing(true).build();
+        try { startForeground(1, note, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE); }
+        catch (RuntimeException e) { startForeground(1, note); }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel("brain", "jaxels", NotificationManager.IMPORTANCE_MIN));
-        startForeground(1, new Notification.Builder(this, "brain").setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("jaxels is running").setOngoing(true).build());
+        foreground();
         registerReceiver(zoneChanged, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED));
         getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(online);
+        // Spotify Connect (lib/spotify.mjs) is found by phones over mDNS: Wi-Fi drops multicast without this lock.
+        try {
+            android.net.wifi.WifiManager wifi = getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+            if (multicast == null && wifi != null) { multicast = wifi.createMulticastLock("jaxels-spotify"); multicast.setReferenceCounted(false); multicast.acquire(); }
+        } catch (RuntimeException e) { Log.w(HomeActivity.TAG, "no multicast lock", e); }
         // Again once the brain is up: it knows the home server's address, which the first check may have missed.
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> Clock.check(this), 75_000);
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        foreground(); // again each start: started while the launcher is in front, it may hear with the screen off
         synchronized (BrainService.class) {
             stopping = false;
             if (keeper == null || !keeper.isAlive()) { keeper = new Thread(this::keepRunning, "jaxels-brain"); keeper.start(); }

@@ -21,12 +21,14 @@ final class SpotBridge {
     private final TextToSpeech tts;
     private final WakeWord wake;
     private final PcMic pcMic;
+    private final WifiPicker wifi;
     private volatile boolean ttsReady;
 
     SpotBridge(HomeActivity home) {
         this.home = home;
         wake = new WakeWord(home);
         pcMic = new PcMic(home);
+        wifi = new WifiPicker(home);
         tts = new TextToSpeech(home, (status) -> ttsReady = status == TextToSpeech.SUCCESS);
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String id) { speech(id, "start", -1, null); }
@@ -63,14 +65,49 @@ final class SpotBridge {
 
     @JavascriptInterface public void stopSpeaking() { tts.stop(); }
 
+    /** The reply language (a tag like de or pt-BR) for the Android voice; it keeps its own when it has no voice for it. */
+    @JavascriptInterface public void voiceLanguage(String tag) {
+        if (!ttsReady || tag == null || tag.trim().isEmpty()) return;
+        java.util.Locale locale = java.util.Locale.forLanguageTag(tag.trim());
+        int result = tts.isLanguageAvailable(locale);
+        if (result >= TextToSpeech.LANG_AVAILABLE) tts.setLanguage(locale);
+        else android.util.Log.i(HomeActivity.TAG, "no Android voice for " + tag);
+    }
+
     /** Listen for the wake word on the Spot (WakeWord) while the phrase is set; "" stops listening and lets the microphone go. */
     @JavascriptInterface public void wakeListen(String phrase) { wake.listen(phrase != null && !phrase.trim().isEmpty()); }
 
     /** True while music plays: the wake word must then score higher (WakeWord.strict). */
     @JavascriptInterface public void wakeStrict(boolean on) { wake.strict(on); }
 
+    /** The wake word sensitivity setting: low, normal or high (WakeWord.sensitivity). */
+    @JavascriptInterface public void wakeSensitivity(String level) { wake.sensitivity(level); }
+    /** A surer wake word for a while, after false wakes (WakeWord.backoff). */
+    @JavascriptInterface public void wakeBackoff(int seconds) { wake.backoff(seconds); }
+    /** Echo cancellation on the wake word's microphone (WakeWord.echo), and what it last was: on, off, not available. */
+    @JavascriptInterface public void wakeEcho(boolean on) { wake.echo(on); }
+    @JavascriptInterface public String echoState() { return wake.echoState(); }
+
+    /** Bedtime (settings, Bedtime): "off" turns the screen fully off, "dark" leaves it on black at its lowest level, "on"
+     * lights it again, "night:<0..1>" shows the page (the night clock) at that backlight level. jaxels keeps listening for the wake word, ringing alarms and playing music either way. */
+    @JavascriptInterface public void screen(String mode) {
+        if ("on".equals(mode)) home.wake();
+        else if (mode != null && mode.startsWith("night:")) {
+            try { home.night(Float.parseFloat(mode.substring(6))); } catch (NumberFormatException e) { home.sleep(false); }
+        }
+        else home.sleep("off".equals(mode));
+    }
+    /** The room's light in lux (the Spot's light sensor), -1 if unknown: the night clock's Auto brightness. */
+    @JavascriptInterface public double roomLight() { return home.roomLight(); }
+    @JavascriptInterface public String screenState() { return home.screenState(); }
+
     /** True: only "hey computer" wakes jaxels; false: plain "computer" does too (WakeWord.needsHey). */
     @JavascriptInterface public void wakeHey(boolean on) { wake.needsHey(on); }
+    /** The wake words chosen in settings, up to two model names joined by commas (WakeWord.words); empty for the "hey computer" setting. */
+    @JavascriptInterface public void wakeWords(String list) { wake.words(list); }
+    /** The baby monitor (see WakeWord.monitor): on while a phone listens; detect off when only the monitor wants the mic. */
+    @JavascriptInterface public void monitor(boolean on) { wake.monitor(on); }
+    @JavascriptInterface public void wakeDetect(boolean on) { wake.detect(on); }
 
     /** Microphone mode (PcMic): the Spot's microphone as a microphone of the computer it is plugged into, through the
      * jaxels relay there. Its progress comes back as "mic" events: connecting, on, off, failed (with a reason). */
@@ -79,6 +116,11 @@ final class SpotBridge {
 
     /** "wifi" opens Android's Wi-Fi screen; anything else opens Android settings. Home always returns to jaxels. */
     @JavascriptInterface public void openSettings(String kind) { home.openSettings(kind); }
+
+    /** The settings page's Wi-Fi picker (WifiPicker): the networks nearby, joining one and forgetting one, as JSON. */
+    @JavascriptInterface public String wifiNetworks() { return wifi.networks(); }
+    @JavascriptInterface public String wifiJoin(String ssid, String password) { return wifi.join(ssid, password); }
+    @JavascriptInterface public String wifiForget(String ssid) { return wifi.forget(ssid); }
 
     @JavascriptInterface public void pageReady() { home.pageReady(); }
 
@@ -93,7 +135,7 @@ final class SpotBridge {
     @JavascriptInterface
     public void power(String action) {
         Log.i(HomeActivity.TAG, "power " + action);
-        if ("sleep".equals(action)) { home.sleep(); return; }
+        if ("sleep".equals(action)) { home.sleep(false); return; }
         PowerManager power = home.getSystemService(PowerManager.class);
         if ("restart".equals(action)) { power.reboot(null); return; }
         if ("off".equals(action)) {

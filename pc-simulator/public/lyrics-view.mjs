@@ -142,7 +142,7 @@ export function createLyricsView(root, music, api) {
   function tick(force = false) {
     frame = timer = 0;
     if (!open || !rows.length) return;
-    const element = music.element, ms = (element?.currentTime || 0) * 1000;
+    const element = music.element, ms = music.position * 1000;
     if (!synced) {
       // Untimed: the words glide by at the song's pace (the track's transition smooths each step).
       const length = Number.isFinite(element?.duration) ? element.duration * 1000 : (music.track?.seconds || 0) * 1000;

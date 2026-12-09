@@ -14,14 +14,30 @@ import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
 import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
 import { checkHome, cloudTrouble, homeBase, homeOn, homeParts, rest, useInternetStatus, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
-import { confirmation, musicCommand, quickCommand, spokenDuration, spokenWhen, withoutWake } from './lib/quick.mjs';
+import { confirmation, musicCommand, plain, quickCommand, spokenDuration, spokenWhen, withoutWake } from './lib/quick.mjs';
 import { quickNote, textOnly, trimmed } from './lib/conversation.mjs';
 import { deviceCommand, volumeFor, volumeLevel } from './lib/device.mjs';
 import { findPicture, sendPicture } from './lib/pictures.mjs';
 import { stepLine, stepsCommand, stepsFrom } from './lib/steps.mjs';
 import { listItems, parseScreenCue, pictureAsked, screenAsk, screenHint } from './public/screen.mjs';
 import { findMusic, lyricsFor, moreMusic, musicPick, prepareMusic, relayMusic, useRelay } from './lib/music.mjs';
+import { isStreamId, podcastTracks, radioKind, radioTracks, relayStream, sourceOf, streamInfo } from './lib/radio.mjs';
 import { createInternet } from './lib/internet.mjs';
+import { createSpotify } from './lib/spotify.mjs';
+import { createDlna } from './lib/dlna.mjs';
+import { createHaMqtt } from './lib/ha-mqtt.mjs';
+import { languageCode, replyLanguage } from './lib/language.mjs';
+import { sleepCommand, sleepReply, sleepTimerCommand, sleepTimerReply } from './lib/sleep.mjs';
+import { alarmDone, morningBriefing } from './lib/morning.mjs';
+import { WAKE_WORDS, stripWake, wakeHeardFor } from './lib/wake-words.mjs';
+import { listReply, routineCommand, sayStep, taughtReply, withRoutine } from './lib/routines.mjs';
+import { calendarLine, glanceCalendar, glanceCommand, glanceHome, glanceRadar, glanceTile, glanceToggle, glanceWeather, weatherLine } from './lib/glance.mjs';
+import { createAirplay } from './lib/airplay.mjs';
+import { createMdns } from './lib/mdns.mjs';
+import { Readable } from 'node:stream';
+import { readSnooze } from './lib/alarms.mjs';
+import { findCamera, findHomeAssistant, homeAsk, homeKind, homeReady, homeTest, sendCamera } from './lib/home-assistant.mjs';
+import { checkAll, discover, modelChoices, setupPatch, setupState } from './lib/setup.mjs';
 
 const port = Number(process.env.JAXELS_PORT || 8080);
 const directory = process.env.JAXELS_DATA_DIR || resolve(homedir(), '.jaxels-pc');
@@ -66,9 +82,167 @@ const sessions = new Map();
 const resting = new Map();
 // The song the Spot's page is playing ({ track: { id, title, artist }, playing }), as it last said; null when none.
 let nowPlaying = null;
+const monitorListeners = new Set(); // the baby monitor's listening phones (responses)
+// What a "play ..." plays (lib/music.mjs, lib/radio.mjs): radio and podcasts straight from the internet; songs from the
+// home server's music service, and when there is none, a station of that kind of music ("play jazz").
+// Returns { tracks, source, note? }.
+async function findAnything(config, query, signal) {
+  const source = sourceOf(query);
+  if (source === 'radio') return { tracks: await radioTracks(query, signal), source };
+  if (source === 'podcast') return { tracks: await podcastTracks(query, signal), source };
+  try { return { tracks: await findMusic(config, query, signal), source: 'songs' }; } catch (error) {
+    if (signal?.aborted || !error.noServer || !radioKind(query)) throw error;
+    return { tracks: await radioTracks(query, signal), source: 'radio' };
+  }
+}
+/** What is playing, with a station's current song (lib/radio.mjs) when it says. */
+function playingNow() {
+  if (!nowPlaying?.track) return nowPlaying;
+  const info = isStreamId(nowPlaying.track.id) ? streamInfo(nowPlaying.track.id) : null;
+  return info?.now ? { ...nowPlaying, track: { ...nowPlaying.track, now: info.now } } : nowPlaying;
+}
+// The alarm that rang last, for "snooze" (it is only an alarm while it rings, then for 20 minutes).
+let lastRang = null;
+/** The morning briefing (lib/morning.mjs), from what jaxels knows now; at most 5 s for the weather and calendar. */
+function briefing(config, greet = true) {
+  const signal = AbortSignal.timeout(5000);
+  const nextAlarm = store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null;
+  return morningBriefing({ greet, nextAlarm, weather: () => glanceWeather(config, signal), calendar: () => glanceCalendar(config, signal) });
+}
+const briefingOn = (config) => config.morning?.briefing !== false;
+/** Snoozes: the alarm rings again in so many minutes. The words to say. */
+function snoozeAlarm(label, minutes) {
+  const due = Date.now() + minutes * 60_000;
+  store.schedule('alarm', label || 'alarm', due);
+  toPages('alarms_changed', {});
+  return `[[sleepy]] Okay, ${minutes} more minutes. I'll ring again at ${new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(due)}.`;
+}
+const isSpotifyId = (id) => /^@[A-Za-z0-9]{1,40}$/.test(String(id || ''));
+// Spotify's songs and what was cast have no lyrics, no "more like it" and nothing to prepare.
+const isElsewhere = (id) => /^[@^!][A-Za-z0-9]{1,40}$/.test(String(id || ''));
+const playReply = (found, repeat) => {
+  const first = found.tracks[0];
+  if (found.source === 'radio') return `[[nod]] Here's ${first.title}.`;
+  if (found.source === 'podcast') return `[[nod]] Playing the latest ${first.artist}: ${first.title}.`;
+  return `[[nod]] Playing ${first.title}${first.artist ? ` by ${first.artist}` : ''}${repeat ? ' on repeat' : ''}.`;
+};
+// The Spot's own Wi-Fi (settings, Wi-Fi, Independent). Android's Wi-Fi is reached through the launcher's bridge in the
+// Spot's own page (WifiPicker.java), so the brain asks that page and waits for its answer (POST /api/spot-answer). Only
+// pages on this device are asked: a Wi-Fi password never goes to a paired phone's page.
+const spotAsks = new Map();
+function askSpot(kind, data = {}, ms = 8000) {
+  if (!lan) return Promise.reject(new Error("The PC simulator uses this computer's own network: the Wi-Fi list is on the Spot."));
+  const pages = [...sessions.values()].filter((session) => session.local);
+  if (!pages.length) return Promise.reject(new Error("The Spot's screen is not showing jaxels right now. Try again in a moment."));
+  const id = randomBytes(8).toString('hex');
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { spotAsks.delete(id); reject(new Error("The Spot's screen did not answer. Update jaxels on the Spot, or try again.")); }, ms);
+    spotAsks.set(id, (answer) => { clearTimeout(timer); spotAsks.delete(id); if (answer.error) reject(new Error(answer.error)); else resolve(answer.result || {}); });
+    for (const session of pages) send(session, 'spot-ask', { id, kind, ...data });
+  });
+}
 // Music commands go to every page: only the Spot's own page plays (a paired phone only shows what happened).
-const toPages = (type, data) => { for (const s of sessions.values()) send(s, type, data); };
+// Sleep sounds (lib/sleep.mjs, public/sleep-sounds.mjs): until when they play, so a plain "stop" can mean them.
+let sleepUntil = 0;
+// The sleep timer (lib/sleep.mjs): when the music and sleep sounds stop, as "stop" by voice would stop them.
+// JAXELS_TEST_MINUTE_MS only shortens a minute for the silent checks (work/verify-sleep.mjs).
+const MINUTE = Number(process.env.JAXELS_TEST_MINUTE_MS) || 60_000;
+let musicSleep = { at: 0, timer: null };
+function setMusicSleep(minutes) {
+  clearTimeout(musicSleep.timer);
+  musicSleep = { at: 0, timer: null };
+  if (!minutes) return;
+  musicSleep = { at: Date.now() + minutes * MINUTE, timer: setTimeout(() => {
+    musicSleep = { at: 0, timer: null };
+    toPages('music', { action: 'stop' });
+    if (sleepUntil > Date.now()) toPages('sleep', { stop: true });
+  }, minutes * MINUTE) };
+}
+const sleepLeft = () => musicSleep.at > Date.now() ? Math.ceil((musicSleep.at - Date.now()) / MINUTE) : 0;
+const toPages = (type, data) => {
+  // Something played by voice ends a Spotify or AirPlay session, as on any speaker; one of them starting ends the other.
+  if (type === 'music' && data?.action === 'play') { spotify?.release(); void airplay?.release(); }
+  // Music starting ends sleep sounds; sleep sounds starting are told to every page.
+  if (['music', 'airplay', 'spotify'].includes(type) && data?.action === 'play' && sleepUntil > Date.now()) { sleepUntil = 0; for (const s of sessions.values()) send(s, 'sleep', { stop: true }); }
+  if (type === 'sleep') sleepUntil = data.stop ? 0 : Date.now() + data.minutes * 60_000;
+  if (type === 'airplay' && data?.action === 'play' && spotify?.now()) spotify.release();
+  if (type === 'spotify' && data?.action === 'play' && airplay?.now()) void airplay.release();
+  for (const s of sessions.values()) send(s, type, data);
+  // Home Assistant's Next alarm (lib/ha-mqtt.mjs) follows alarms set, cancelled or rung, not only every 15 s.
+  if (type === 'alarms_changed' || type === 'alarm') setTimeout(() => { try { haMqtt.changed(); } catch {} }, 0);
+};
+// Spotify Connect: the Spot as a speaker in the Spotify app (lib/spotify.mjs; only where librespot is, the Spot).
+let spotify = null, airplay = null;
 // Where the internet comes from: the home network or the relay (settings, Connections, Internet).
+spotify = createSpotify({ dataDir: directory, config: () => store.config, toPages, log: (text) => toPages('log', { text }) });
+spotify.apply();
+process.on('exit', () => spotify.stop());
+// Casting (lib/dlna.mjs): Home Assistant, Music Assistant and casting apps play through the Spot. What they cast is
+// passed to the page's music player as /api/music/audio/^<n>.
+const casts = new Map(); // '^n' -> { uri, art, title, artist }
+let castCount = 0, knownVolume = 50;
+const dlna = createDlna({ dataDir: directory, port, name: () => store.config.spotify?.name || 'Jaxels', log: (text) => toPages('log', { text }),
+  ssdp: lan && !process.env.JAXELS_NO_SSDP,
+  play(item) {
+    const id = `^${++castCount}`;
+    casts.set(id, item); if (casts.size > 20) casts.delete(casts.keys().next().value);
+    toPages('music', { action: 'play', tracks: [{ id, title: item.title, artist: item.artist, seconds: item.duration || 0, source: 'cast' }] });
+    return id;
+  },
+  control(action, value) { toPages('music', action === 'seek' ? { action, seconds: value } : { action }); },
+  now: () => {
+    if (!nowPlaying?.track) return null;
+    const { position = 0, at = Date.now() } = nowPlaying;
+    return { ...nowPlaying, position: position + (nowPlaying.playing ? (Date.now() - at) / 1000 : 0) };
+  },
+  volume: {
+    get: () => knownVolume,
+    set(level) { knownVolume = level; toPages('device', { volume: level, show: false }); },
+    mute(on) { toPages('device', { volume: on ? 0 : knownVolume, show: false }); },
+  },
+});
+dlna.start();
+// AirPlay (lib/airplay.mjs): the Spot as a speaker for iPhones, iPads and Macs, found through Bonjour (lib/mdns.mjs) on the
+// Wi-Fi. Its sound goes to the page's music player as /api/music/audio/!<n>.
+const bonjour = lan && !process.env.JAXELS_NO_MDNS ? createMdns({ address: lanAddress, log: (text) => toPages('log', { text }) }) : null;
+airplay = createAirplay({ dataDir: directory, config: () => store.config, host: lan ? '0.0.0.0' : '127.0.0.1', port: Number(process.env.JAXELS_AIRPLAY_PORT) || 5000,
+  mdns: bonjour, toPages, log: (text) => toPages('log', { text }),
+  volume: { set(level) { knownVolume = level; toPages('device', { volume: level, show: false }); } },
+  // The checks stand in for the phone's remote-control service, which is otherwise found through Bonjour.
+  lookupDacp: process.env.JAXELS_AIRPLAY_DACP ? async () => Number(process.env.JAXELS_AIRPLAY_DACP) : null });
+airplay.apply();
+// jaxels as a Home Assistant device over MQTT (lib/ha-mqtt.mjs), when a broker is set in Settings.
+let glanceNow = 'face';
+const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAXELS_VERSION || '', config: () => store.config, log: (text) => toPages('log', { text }),
+  save(patch) { const settings = store.save(patch); toPages('settings', { bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity }); },
+  state: () => ({ volume: knownVolume, glance: glanceNow, playing: nowPlaying?.track ? { title: nowPlaying.track.title, artist: nowPlaying.track.artist } : null,
+    nextAlarm: store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null,
+    // The launcher's updater writes what it found beside the brain's data folder (Updater.java, update.json).
+    latest: (() => { try { return String(JSON.parse(readFileSync(resolve(directory, '..', 'update.json'), 'utf8')).latest || ''); } catch { return ''; } })() }),
+  act(kind, value) {
+    if (kind === 'volume') { knownVolume = value; toPages('device', { volume: value, show: true }); }
+    else if (kind === 'ring-stop') toPages('ring', { stop: 'Home Assistant' });
+    else if (kind === 'bedtime') toPages('device', { bedtime: value });
+    else if (kind === 'glance') { glanceNow = value; toPages('glance', { kind: value === 'face' ? null : value }); setTimeout(() => { glanceNow = 'face'; haMqtt.changed(); }, 60_000); }
+    else if (kind === 'announce') toPages('announce', { text: value });
+    else if (kind === 'update') toPages('device', { update: 'check' });
+  } });
+haMqtt.apply();
+/** What was cast: its sound or cover, passed through from where it is (with seeking). */
+async function relayCast(kind, id, request, response) {
+  const item = casts.get(id), url = kind === 'art' ? item?.art : item?.uri;
+  if (!url) { response.writeHead(404, headers); return response.end(); }
+  const stop = new AbortController();
+  response.on('close', () => stop.abort());
+  try {
+    const upstream = await fetch(url, { signal: stop.signal, headers: request.headers.range ? { Range: request.headers.range } : {} });
+    const pass = {};
+    for (const name of ['content-type', 'content-length', 'content-range', 'accept-ranges']) { const value = upstream.headers.get(name); if (value) pass[name] = value; }
+    response.writeHead(upstream.status, { ...headers, ...pass });
+    if (!upstream.body) return response.end();
+    Readable.fromWeb(upstream.body).on('error', () => response.destroy()).pipe(response);
+  } catch { if (!response.headersSent) response.writeHead(502, headers); response.end(); }
+}
 const internet = createInternet({ config: () => store.config, onChange: (status) => toPages('internet', status), log: (text) => toPages('log', { text }) });
 useRelay(() => internet.forHomeServer());
 useInternetStatus(() => internet.online());
@@ -117,7 +291,6 @@ const FOLLOW_ON = 'Questions follow on from the conversation: "how many people l
 // What Whisper writes for a moment with no words in it (room noise, a breath) in the follow-up window.
 // The wake word as Whisper writes it down, generously ("Computer", "compute her", "commuter"): a real call that is
 // turned away is worse than a false wake let through.
-const wakeHeard = (said) => /comput|compu|puter|pewter|kompu|commuter/i.test(String(said || ''));
 const NOTHING_SAID = /^\W*(?:you|thank you|thanks|thanks for watching|bye|okay|ok|um+|uh+|hmm+|mm+)\W*$/i;
 const clampFollowUp = (seconds) => Math.min(15, Math.max(0, Number(seconds) || 0));
 
@@ -138,7 +311,7 @@ function situation(now = new Date()) {
 /** The model's instructions. On the home model they never change from turn to turn (the clock rides in the note before
  * each question), so it reads them once and keeps them. */
 function systemPrompt(config, local, voiced, clock = '', now = '') {
-  return `${config.personality}\nUse tools for real actions.${local ? ' Most questions need no tool: answer them in words. Call a tool only when the question asks for exactly what that tool does.' : ''} To play music, call play_music; never say music is playing unless play_music returned it. For arithmetic, call calculate. ${FOLLOW_ON}${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`}${voiced ? ` ${screenPrompt}` : ''} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time and what is going on: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : `${clock}${now ? ` ${now}` : ''}`}`;
+  return `${config.personality}\nUse tools for real actions.${local ? ' Most questions need no tool: answer them in words. Call a tool only when the question asks for exactly what that tool does.' : ''} To play music, call play_music; never say music is playing unless play_music returned it. For arithmetic, call calculate. ${FOLLOW_ON}${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`}${voiced ? ` ${screenPrompt}` : ''} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result.${replyLanguage(config)} ${local ? 'A note before each question gives the local date and time and what is going on: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : `${clock}${now ? ` ${now}` : ''}`}`;
 }
 
 // The home model reads its instructions and tools (about 2,100 tokens) in 6 to 17 s on the home server's CPU, and
@@ -245,7 +418,8 @@ async function turn(session, input) {
   session.turn?.abort();
   const aborter = new AbortController(); session.turn = aborter;
   const signal = aborter.signal, turnId = string(input.turn, 60) || crypto.randomUUID();
-  const saved = store.config, started = performance.now();
+  let saved = store.config;
+  const started = performance.now();
   let hasSearchAnswer = false, visible = false, echoed = '';
   const emit = (type, data = {}) => {
     if (signal.aborted) return;
@@ -258,11 +432,12 @@ async function turn(session, input) {
   // The model's play_music: the same as "play ..." (answerQuick below), with the model choosing what to play.
   const playMusic = async (query, sig = signal) => {
     try {
-      const pick = musicPick(query), tracks = await findMusic(config, pick, sig);
+      const pick = musicPick(query), found = await findAnything(config, pick, sig), tracks = found.tracks;
       if (!tracks.length) return { error: `Nothing was found for ${pick}.` };
       if (sig?.aborted) return { error: 'Turn cancelled.' };
       toPages('music', { action: 'play', tracks }); busy = true;
-      return { playing: { title: tracks[0].title, artist: tracks[0].artist }, then: 'songs like it' };
+      return { playing: { title: tracks[0].title, artist: tracks[0].artist }, from: found.source,
+        then: found.source === 'radio' ? 'other stations like it on "next"' : found.source === 'podcast' ? 'older episodes' : 'songs like it' };
     } catch (error) {
       emit('log', { text: `Music · ${message(error)}` });
       return { error: `Music cannot play right now: ${message(error)}` };
@@ -271,6 +446,7 @@ async function turn(session, input) {
   // The Spot itself (lib/device.mjs): its volume changes on the page at once; turning it off or restarting only asks, and
   // the page listens for the yes, which the next turn hears (pendingPower). Nothing powers off without that yes.
   let volumeNow = Number(input.volume);
+  if (Number.isFinite(volumeNow)) knownVolume = volumeNow;
   const askPower = (action) => { session.pendingPower = { action, at: Date.now() }; emit('listen-again', {}); };
   const device = {
     volume: (args) => {
@@ -297,6 +473,8 @@ async function turn(session, input) {
   let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true, busy = false, quiet = false;
   const voiced = input.speak !== false && saved.tts.service !== 'off';
   // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
+  // The second wake word can use the other assistant (lib/wake-words.mjs): the home server, or the cloud.
+  if (['local', 'cloud'].includes(input.assistant) && saved.homeServer?.url) saved = { ...saved, homeServer: { ...saved.homeServer, use: input.assistant } };
   const asked = input.voice === 'gemini' && saved.tts.service === 'browser' && saved.providers.gemini.key
     ? { ...saved, tts: { ...saved.tts, service: 'gemini', model: '', voice: '', key: '' } } : saved;
   // With a home server set, parts the cloud cannot serve right now (no internet, an outage, no quota) go to it.
@@ -388,16 +566,59 @@ async function turn(session, input) {
   let thinking, unheard;
   // A request jaxels does itself (lib/quick.mjs): a timer, cancelling one, the time, the date. No model, no wait.
   let quick = null;
+  // A routine's step (lib/routines.mjs): what it would be said alone, without the AI. run false only checks it can be
+  // done (Home Assistant is then not asked, as asking it does it). Turning off, restarting and "which song?" are not steps.
+  const stepQuick = async (step, run) => {
+    const words = sayStep(step);
+    if (words) return { reply: words };
+    const found = deviceCommand(step, { volume: volumeNow }) || sleepTimerCommand(step) || quickCommand(step, store.alarms()) || sleepCommand(step, sleepUntil > Date.now()) || musicCommand(step, playingNow(), false);
+    if (found) return found.confirm || found.music === 'ask' ? null : found;
+    const kind = glanceCommand(step);
+    if (kind) return { glance: kind };
+    if (homeReady(config.home) && homeKind(step)) return run ? await homeQuick(step) : { home: true };
+    return null;
+  };
   const answerQuick = async () => {
     held = null; emit('state', { state: 'thinking' });
+    if (quick.routine) {
+      const asked = quick.routine, kept = store.config.routines || [];
+      if (asked.teach) {
+        const unknown = [];
+        for (const step of asked.teach.steps) if (!(await stepQuick(step, false))) unknown.push(step);
+        if (!unknown.length) store.save({ routines: withRoutine(kept, asked.teach) });
+        quick.reply = taughtReply(asked.teach, unknown);
+      } else if (asked.forget) {
+        store.save({ routines: kept.filter((r) => r.phrase !== asked.forget) });
+        quick.reply = `[[nod]] Okay, I forgot "${asked.forget}".`;
+      } else if (asked.list) quick.reply = listReply(kept);
+      else {
+        // Each step runs as it would said alone; their answers are said together at the end.
+        const replies = [];
+        for (const step of asked.run.steps) {
+          if (signal.aborted) return;
+          quick = await stepQuick(step, true);
+          if (!quick) { replies.push(`I couldn't ${step}.`); continue; }
+          quick.inRoutine = true;
+          await answerQuick();
+          if (quick.reply) replies.push(quick.reply);
+        }
+        emit('log', { text: `Routine · ${asked.run.phrase} · ${asked.run.steps.length} steps` });
+        quick = { routine: asked, reply: replies.join(' ') || '[[nod]] Done.' };
+      }
+      delta(quick.reply);
+      metric('Routine');
+      const note = quickNote(text, {}, quick.reply);
+      if (note) session.history = trimmed([...session.history, note]);
+      return;
+    }
     if (quick.music === 'play') {
       try {
-        const tracks = await findMusic(config, quick.query, signal);
+        const found = await findAnything(config, quick.query, signal), tracks = found.tracks;
         if (signal.aborted) return;
         if (!tracks.length) quick.reply = `I couldn't find ${quick.query}.`;
         else {
-          toPages('music', { action: 'play', tracks, repeat: Boolean(quick.repeat) }); busy = true;
-          quick.reply = `[[nod]] Playing ${tracks[0].title}${tracks[0].artist ? ` by ${tracks[0].artist}` : ''}${quick.repeat ? ' on repeat' : ''}.`;
+          toPages('music', { action: 'play', tracks, repeat: Boolean(quick.repeat) && found.source === 'songs' }); busy = true;
+          quick.reply = playReply(found, quick.repeat);
         }
       } catch (error) {
         if (signal.aborted) return;
@@ -425,15 +646,62 @@ async function turn(session, input) {
     }
     if (quick.tool) {
       const done = await tool(quick.tool, quick.input);
-      if (done?.error) quick.reply = `Sorry, I couldn't set that timer. ${done.error}`;
+      if (done?.error) quick.reply = `Sorry, I couldn't set that ${quick.tool === 'set_alarm' ? 'alarm' : 'timer'}. ${done.error}`;
     }
     for (const id of quick.cancel || []) await tool('cancel_alarm', { id });
+    if (quick.snooze) { toPages('ring', { stop: 'snoozed' }); quick.reply = snoozeAlarm(quick.snooze.label, quick.snooze.minutes); }
+    if (quick.morning) {
+      if (lastRang) lastRang.briefed = true;
+      const said = await briefing(config);
+      quick.reply = said.text;
+      if (said.weather) emit('glance', { kind: 'weather' });
+    }
+    if (quick.sleepTimer) {
+      const left = sleepLeft();
+      if (quick.sleepTimer.minutes) setMusicSleep(quick.sleepTimer.minutes);
+      if (quick.sleepTimer.cancel) setMusicSleep(0);
+      quick.reply = sleepTimerReply(quick.sleepTimer, left);
+    }
+    if (quick.sleep) {
+      if (!quick.sleep.none) toPages('sleep', quick.sleep.stop ? { stop: true } : { kind: quick.sleep.kind, also: quick.sleep.also, minutes: quick.sleep.minutes });
+      quick.reply = sleepReply(quick.sleep);
+    }
+    if (quick.glance) {
+      emit('glance', { kind: quick.glance });
+      try {
+        if (quick.glance === 'weather') quick.reply = weatherLine(await glanceWeather(config, signal));
+        else if (quick.glance === 'calendar') quick.reply = calendarLine(await glanceCalendar(config, signal));
+        else quick.reply = quick.glance === 'radar' ? "Here's the rain map." : "Here's your home.";
+      } catch (error) { quick.reply = message(error); }
+    }
+    if (quick.inRoutine) return;
     if (quick.reply) delta(quick.reply);
     metric('Quick command');
     // Every quick request goes into the conversation as a note (lib/conversation.mjs), so the model knows what was
     // asked and answered. Without any note it went on to list a cancelled timer.
     const note = quickNote(text, quick, quick.reply);
     if (note) session.history = trimmed([...session.history, note]);
+  };
+
+  // Home Assistant's own Assist (lib/home-assistant.mjs) for what sounds like the home; a camera goes on the screen.
+  // When Assist does not understand it, or cannot be reached, the model gets the turn as usual (it has home_control).
+  const homeQuick = async (said) => {
+    const started = Date.now();
+    try {
+      if (homeKind(said) === 'camera') {
+        const camera = await findCamera(config.home, said, signal);
+        if (camera) return { reply: `[[camera: ${camera.entity}]] [[nod]] Here's the ${camera.name.replace(/\s*camera$/i, '').toLowerCase()} camera.` };
+        return null;
+      }
+      const answer = await homeAsk(config.home, said, signal, languageCode(config));
+      emit('log', { text: `Home Assistant · ${answer.kind || 'no answer'}${answer.code ? ` (${answer.code})` : ''} · ${Date.now() - started} ms` });
+      if (!answer.done) return null;
+      return { reply: `${answer.kind === 'action_done' ? '[[nod]] ' : ''}${answer.speech || 'Done.'}`, home: true };
+    } catch (error) {
+      if (signal.aborted) return null;
+      emit('log', { text: `Home Assistant · ${message(error)}` });
+      return null;
+    }
   };
 
   // One try at the turn with the current config. If the cloud fails before anything was shown or said, it runs again
@@ -472,11 +740,28 @@ async function turn(session, input) {
       // Just after "Shut down?", a yes turns it off and a no keeps it on; anything else is asked as usual.
       const pending = session.pendingPower && Date.now() - session.pendingPower.at < 30_000 ? session.pendingPower.action : null;
       session.pendingPower = null;
-      const command = withoutWake(text, config.wakePhrase);
+      const command = stripWake(text, config);
       // While a recipe's steps are shown, "next", "go back" and "repeat" move through them (lib/steps.mjs).
       const stepsNow = session.steps && Date.now() - session.steps.at < 3 * 3600_000 ? session.steps : null;
       const moved = stepsCommand(command, stepsNow);
-      quick = (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || quickCommand(command, store.alarms()) || musicCommand(command, nowPlaying, askedSong);
+      // "Stop" or "I'm up" just after an alarm rang (the wake word stopped it): the morning briefing, once.
+      const alarmStopped = lastRang && !lastRang.briefed && Date.now() - lastRang.at < 10 * 60_000 && alarmDone(plain(command)) && briefingOn(config);
+      // Routines taught by voice (lib/routines.mjs): teaching, listing, forgetting and running one. Yours win over jaxels' own.
+      const routine = routineCommand(command, config.routines || []);
+      quick = (alarmStopped && { morning: 'alarm' }) || (routine && { routine }) || (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || sleepTimerCommand(command) || quickCommand(command, store.alarms()) || sleepCommand(command, sleepUntil > Date.now() && !playingNow()?.playing) || musicCommand(command, playingNow(), askedSong);
+      // "Snooze" just after an alarm rang (the wake word stopped it): it rings again in 9 minutes, or as many as said.
+      const snoozeFor = !quick && lastRang && Date.now() - lastRang.at < 20 * 60_000 ? readSnooze(plain(command)) : 0;
+      if (snoozeFor) quick = { snooze: { label: lastRang.label, minutes: snoozeFor } };
+      // "Good morning" (the screen comes back, lib/device.mjs) also gets the briefing.
+      if (quick?.device?.bedtime === 'morning' && /morning/.test(plain(command)) && briefingOn(config)) quick.morning = 'asked';
+      // Spotify picks its own songs (lib/spotify.mjs): skipping is done in the Spotify app.
+      if (['next', 'previous'].includes(quick?.music) && isSpotifyId(playingNow()?.track?.id)) quick = { reply: "[[tilt]] Spotify's in charge of the songs: skip in the Spotify app. I can pause, play or stop it." };
+      // About the home ("turn off the kitchen lights", "show the porch camera"): Home Assistant answers, no model.
+      // "Show the weather", "what's on my calendar", "show my lights": a glance screen (lib/glance.mjs), no model.
+      // Weather and the rain map need a place (a town in Settings, or Home Assistant's home): without one the assistant
+      // answers as before (it asks which city, or searches), rather than "set your town".
+      if (!quick) { const kind = glanceCommand(command); if (kind && (!['weather', 'radar'].includes(kind) || config.weather?.place || homeReady(config.home))) quick = { glance: kind }; }
+      if (!quick && homeReady(config.home) && homeKind(command)) quick = await homeQuick(command);
       if (quick) { thinking.abort(); return true; }
       emit('state', { state: 'thinking' });
       if (held) { const waiting = held; held = null; for (const value of waiting) cues.push(value); }
@@ -655,6 +940,34 @@ async function api(request, response, url) {
     const address = lanAddress();
     return json(response, 200, { code: pairing.code, address, port, url: address ? `http://${address}:${port}/pair?code=${pairing.code}` : '' });
   }
+  // The baby monitor: a paired phone listens (GET /api/monitor/listen, 16 kHz 16-bit mono PCM as it comes); the Spot's
+  // own page sends what its microphone hears while someone listens (POST /api/monitor/sound, from this device only).
+  // Off until turned on in Settings; the Spot shows a mark while anyone listens; muting the Spot stops the sound.
+  // The morning briefing after the Stop button or a tap ended an alarm (public/app.mjs): its words, said by the page.
+  if (action === 'POST /api/morning') {
+    if (!briefingOn(store.config) || lastRang?.briefed) return json(response, 200, { text: '' });
+    if (lastRang) lastRang.briefed = true;
+    const said = await briefing(store.config);
+    // The page says these words itself: without the face cues ([[happy]]) that turns carry.
+    return json(response, 200, { ...said, text: said.text.replace(/\[\[[^\]]*\]\]\s*/g, '') });
+  }
+  if (action === 'GET /api/monitor/listen') {
+    if (!store.config.monitor?.on) return json(response, 403, { error: 'Turn on the baby monitor in Settings first.' });
+    if (monitorListeners.size >= 4) return json(response, 429, { error: 'Four phones are listening already.' });
+    response.writeHead(200, { ...headers, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Sample-Rate': '16000', 'X-Accel-Buffering': 'no' });
+    response.flushHeaders?.();
+    monitorListeners.add(response);
+    toPages('monitor', { listeners: monitorListeners.size });
+    const leave = () => { if (monitorListeners.delete(response)) toPages('monitor', { listeners: monitorListeners.size }); };
+    request.on('close', leave); response.on('close', leave);
+    return;
+  }
+  if (action === 'POST /api/monitor/sound') {
+    if (!loopback(request.socket.remoteAddress)) return json(response, 403, { error: 'Only the Spot sends its sound.' });
+    const pcm = Buffer.from(string((await body(request)).pcm, 20_000), 'base64');
+    if (store.config.monitor?.on) for (const listener of monitorListeners) if (!listener.destroyed && listener.writableLength < 256_000) listener.write(pcm);
+    return json(response, 200, { listeners: monitorListeners.size });
+  }
   if (action === 'GET /api/events') {
     const id = url.searchParams.get('client');
     if (!/^[0-9a-f-]{36}$/i.test(id || '') || sessions.size >= 12 && !sessions.has(id)) return json(response, 400, { error: 'Too many or invalid sessions.' });
@@ -662,7 +975,7 @@ async function api(request, response, url) {
     if (previous) previous.response.end();
     response.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     const before = previous || resting.get(id);
-    const session = { response, history: before?.history || [], historyKey: before?.historyKey };
+    const session = { response, history: before?.history || [], historyKey: before?.historyKey, local: loopback(request.socket.remoteAddress) };
     resting.delete(id);
     sessions.set(id, session); send(session, 'connected');
     response.on('close', () => {
@@ -674,28 +987,39 @@ async function api(request, response, url) {
     });
     return;
   }
-  if (action === 'GET /api/state') return json(response, 200, { settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), internet: internet.status() });
+  if (action === 'GET /api/state') return json(response, 200, { setup: setupState(store.config), settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), sounds: store.sounds(), internet: internet.status(), spotify: { available: spotify.available(), now: spotify.now() }, airplay: { on: Boolean(airplay.port), now: airplay.now() }, mqtt: { connected: haMqtt.connected }, wakeWords: Object.fromEntries(Object.entries(WAKE_WORDS).map(([word, about]) => [word, { name: about.name }])) });
   if (action === 'GET /api/alarm-sound') {
-    const sound = store.sound();
+    const sound = store.sound(url.searchParams.get('kind') || 'alarm');
     if (!sound) return json(response, 404, { error: 'No custom alarm sound.' });
     response.writeHead(200, { ...headers, 'Content-Type': sound.mime, 'Content-Length': sound.data.length });
     return response.end(Buffer.from(sound.data));
   }
+  if (action === 'GET /api/wifi') return json(response, 200, lan ? await askSpot('wifi-list') : { unavailable: "The PC simulator uses this computer's own network. On the Spot, its Wi-Fi networks show here." });
   if (action === 'GET /api/home-server/check') return json(response, 200, { parts: await checkHome(store.config) });
   if (action === 'GET /api/models') return json(response, 200, { models: await listModels(getProvider(store.config, url.searchParams.get('provider') || store.config.provider)) });
-  if (action === 'POST /api/settings') {
+  // Setup (lib/setup.mjs): the finding and checking that the settings page's Assistant section asks for.
+  if (action === 'GET /api/setup/discover') return json(response, 200, { servers: await discover() });
+  if (action === 'POST /api/setup/models') return json(response, 200, await modelChoices(store.config, await body(request), AbortSignal.timeout(15_000)));
+  if (action === 'POST /api/setup/check') return json(response, 200, { parts: await checkAll(store.config, { online: internet.online() }) });
+  if (action === 'POST /api/settings' || action === 'POST /api/setup') {
     const previousCreative = store.config.allow_ai_custom_animations;
     const before = JSON.stringify(store.config.internet);
-    const input = await body(request);
+    // POST /api/setup: the one choice (Cloud with a service and key, or Local with the home server) becomes every
+    // detailed setting at once (setupPatch).
+    const asked = await body(request);
+    const input = action === 'POST /api/setup' ? setupPatch(store.config, asked) : asked;
     const settings = store.save(input);
     if (JSON.stringify(store.config.internet) !== before) void internet.changed();
-    toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey });
+    spotify.apply(); airplay.apply(); haMqtt.apply();
+    toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey, bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity, language: settings.language, wakeWords: settings.wakeWords });
+    // Baby monitor turned off: whoever listens is let go.
+    if (!settings.monitor?.on && monitorListeners.size) { for (const listener of monitorListeners) listener.end(); monitorListeners.clear(); toPages('monitor', { listeners: 0 }); }
     // The music player's look changes nothing a conversation depends on: saving only that leaves the turns alone.
     if (Object.keys(input || {}).some((key) => key !== 'player')) for (const current of sessions.values()) {
       clean(current); current.realtime = null; current.wake = null;
       if (previousCreative !== settings.allow_ai_custom_animations) current.history = [];
     }
-    return json(response, 200, { settings });
+    return json(response, 200, { settings, setup: setupState(store.config) });
   }
   if (action === 'POST /api/audio') {
     const session = sessionFrom(url);
@@ -708,30 +1032,100 @@ async function api(request, response, url) {
   // A song's audio or cover, from the home server's music service (lib/music.mjs).
   const relay = /^\/api\/music\/(audio|art)\/([\w-]{11})$/.exec(url.pathname);
   if (request.method === 'GET' && relay) return relayMusic(store.config, relay[1], relay[2], request, response, headers);
+  // What was cast (lib/dlna.mjs): its sound and cover.
+  // Browsers may send the ^ as %5E.
+  const fromCast = /^\/api\/music\/(audio|art)\/(?:\^|%5[Ee])(\d{1,9})$/.exec(url.pathname);
+  if (request.method === 'GET' && fromCast) return relayCast(fromCast[1], `^${fromCast[2]}`, request, response);
+  // AirPlay's sound and the song's cover (lib/airplay.mjs).
+  const fromAirplay = /^\/api\/music\/(audio|art)\/(?:!|%21)(\d{1,9})$/.exec(url.pathname);
+  if (request.method === 'GET' && fromAirplay) return fromAirplay[1] === 'audio' ? airplay.listen(request, response, headers) : airplay.art(`!${fromAirplay[2]}`, response, headers);
+  if (action === 'POST /api/airplay/hold') { const input = await body(request); return json(response, 200, { reached: await airplay.hold(input.hold === true) }); }
+  if (action === 'POST /api/airplay/control') { const input = await body(request); return json(response, 200, { reached: await airplay.control(String(input.action || '')) }); }
+  if (action === 'POST /api/airplay/stop') { await airplay.release(); return json(response, 200, {}); }
+  // Spotify's sound and the song's cover (lib/spotify.mjs).
+  const fromSpotify = /^\/api\/music\/(audio|art)\/(@[A-Za-z0-9]{1,40})$/.exec(url.pathname);
+  if (request.method === 'GET' && fromSpotify) return fromSpotify[1] === 'audio' ? spotify.listen(request, response, headers) : spotify.art(fromSpotify[2], response, headers);
+  if (action === 'POST /api/spotify/hold') { const input = await body(request); spotify.hold(input.hold === true); return json(response, 200, {}); }
+  if (action === 'POST /api/spotify/stop') { spotify.release(); return json(response, 200, {}); }
+  if (action === 'POST /api/alarm/snooze') {
+    const input = await body(request), minutes = Math.round(Number(input.minutes) || 9);
+    if (!(minutes >= 1 && minutes <= 60)) return json(response, 400, { error: 'Snooze for 1 to 60 minutes.' });
+    return json(response, 200, { reply: snoozeAlarm(string(input.label, 160), minutes).replace(/\[\[[^\]]*\]\]\s*/g, '') });
+  }
+  // A radio station's or a podcast episode's sound or picture (lib/radio.mjs).
+  const stream = /^\/api\/music\/(audio|art)\/(~[a-z0-9]{6,16})$/.exec(url.pathname);
+  if (request.method === 'GET' && stream) return relayStream(stream[1], stream[2], request, response, headers);
+  // Glance screens (lib/glance.mjs): their data, the map and radar pictures, and a tap on a home tile.
+  const glance = /^\/api\/glance\/(weather|radar|calendar|home)$/.exec(url.pathname);
+  if (request.method === 'GET' && glance) {
+    const read = { weather: glanceWeather, radar: glanceRadar, calendar: glanceCalendar, home: glanceHome }[glance[1]];
+    try { return json(response, 200, await read(store.config, AbortSignal.timeout(12_000))); }
+    catch (error) { return json(response, 200, { error: message(error) }); }
+  }
+  const tile = /^\/api\/glance\/tile\/(base|radar)\/(?:([a-f0-9]{6,40})\/)?(\d{1,2})\/(\d{1,4})\/(\d{1,4})$/.exec(url.pathname);
+  if (request.method === 'GET' && tile) {
+    const found = await glanceTile(tile[1], tile[2] || '', Number(tile[3]), Number(tile[4]), Number(tile[5])).catch(() => null);
+    if (!found) { response.writeHead(404, headers); return response.end(); }
+    response.writeHead(200, { ...headers, 'content-type': found.type, 'content-length': found.body.length, 'cache-control': 'max-age=600' });
+    return response.end(found.body);
+  }
+  if (action === 'POST /api/glance/toggle') {
+    const input = await body(request);
+    try { return json(response, 200, await glanceToggle(store.config, string(input.entity, 100), AbortSignal.timeout(8000))); }
+    catch (error) { return json(response, 200, { error: message(error) }); }
+  }
+  // A Home Assistant camera's picture for the screen, refreshed by the page while it shows (lib/home-assistant.mjs).
+  const camera = /^\/api\/home\/camera\/(camera\.[a-z0-9_]{1,80})$/.exec(url.pathname);
+  if (request.method === 'GET' && camera) return sendCamera(store.config.home, camera[1], response, headers);
+  if (action === 'POST /api/home/find') return json(response, 200, { found: await findHomeAssistant() });
+  if (action === 'POST /api/home/test') {
+    try { return json(response, 200, await homeTest(store.config.home, AbortSignal.timeout(10_000))); }
+    catch (error) { return json(response, 200, { ok: false, error: message(error) }); }
+  }
   // Pictures for the screen (lib/pictures.mjs): found by name, then passed through.
   if (action === 'GET /api/picture') return json(response, 200, await findPicture(store.config, string(url.searchParams.get('q'), 80)));
   const picture = /^[/]api[/]picture[/](\d{1,9})$/.exec(url.pathname);
   if (request.method === 'GET' && picture) return sendPicture(picture[1], response, headers);
-  if (action === 'GET /api/music/lyrics') return json(response, 200, await lyricsFor(store.config, url.searchParams.get('id')));
+  if (action === 'GET /api/music/lyrics') return json(response, 200, isStreamId(url.searchParams.get('id')) || isElsewhere(url.searchParams.get('id')) ? { synced: false, source: '', lines: [] } : await lyricsFor(store.config, url.searchParams.get('id')));
   if (request.method !== 'POST') return json(response, 404, { error: 'Unknown API endpoint.' });
   const input = await body(request);
+  // The Spot's page answering askSpot; only this device's own page may.
+  if (action === 'POST /api/spot-answer') {
+    if (!loopback(request.socket.remoteAddress)) return json(response, 403, { error: 'Only the Spot answers this.' });
+    spotAsks.get(string(input.id, 40))?.({ result: input.result && typeof input.result === 'object' ? input.result : {}, error: string(input.error, 300) });
+    return json(response, 200, {});
+  }
+  // Join or forget a Wi-Fi network. The password goes to Android and is not kept or logged here.
+  if (action === 'POST /api/wifi') {
+    const ssid = typeof input.ssid === 'string' ? input.ssid : '';
+    if (!ssid || Buffer.byteLength(ssid) > 32) throw new Error('Choose a network.');
+    if (input.forget === true) return json(response, 200, await askSpot('wifi-forget', { ssid }));
+    const password = typeof input.password === 'string' ? input.password : '';
+    if (password && (password.length < 8 || password.length > 63)) throw new Error('A Wi-Fi password has 8 to 63 characters.');
+    return json(response, 200, await askSpot('wifi-join', { ssid, password }, 15000));
+  }
   if (action === 'POST /api/expression') return json(response, 200, input.remove ? { removed: store.removeExpression(input.name) } : store.saveExpression(input.name, input.spec));
   if (action === 'POST /api/memory') return json(response, 200, input.remove ? { removed: store.forget(input.name) } : store.remember(input.name, input.value));
   if (action === 'POST /api/alarm-sound') {
-    if (input.remove) store.removeSound();
-    else store.saveSound(string(input.mime, 32), Buffer.from(string(input.data, 2_670_000), 'base64'));
-    return json(response, 200, { saved: store.hasSound() });
+    const kind = string(input.kind, 12) || 'alarm';
+    if (input.remove) store.removeSound(kind);
+    else store.saveSound(string(input.mime, 32), Buffer.from(string(input.data, 2_670_000), 'base64'), kind);
+    toPages('sounds', { sounds: store.sounds() });
+    return json(response, 200, { saved: store.hasSound(kind), sounds: store.sounds() });
   }
   if (action === 'POST /api/music/state') {
-    const track = input.track && typeof input.track === 'object' ? { id: string(input.track.id, 16), title: string(input.track.title, 120), artist: string(input.track.artist, 80) } : null;
-    nowPlaying = track ? { track, playing: input.playing === true } : null;
+    const track = input.track && typeof input.track === 'object' ? { id: string(input.track.id, 48), title: string(input.track.title, 120), artist: string(input.track.artist, 80) } : null;
+    nowPlaying = track ? { track, playing: input.playing === true, position: Number(input.position) || 0, duration: Number(input.length) || 0, at: Date.now() } : null;
+    dlna.changed(); haMqtt.changed();
     return json(response, 200, {});
   }
-  if (action === 'POST /api/music/more') return json(response, 200, { tracks: await moreMusic(store.config, string(input.id, 16)) });
-  if (action === 'POST /api/music/prepare') { await prepareMusic(store.config, string(input.id, 16)); return json(response, 200, {}); }
+  if (action === 'POST /api/music/more') return json(response, 200, { tracks: isStreamId(input.id) || isElsewhere(input.id) ? [] : await moreMusic(store.config, string(input.id, 16)) });
+  if (action === 'POST /api/music/prepare') { if (!isStreamId(input.id) && !isElsewhere(input.id)) await prepareMusic(store.config, string(input.id, 16)); return json(response, 200, {}); }
   if (action === 'POST /api/alarm') {
     const due = input.seconds ? Date.now() + Number(input.seconds) * 1000 : Number(input.due);
-    return json(response, 200, input.remove ? { removed: store.removeAlarm(input.id) } : store.schedule(input.kind, input.label, due));
+    const result = input.remove ? { removed: store.removeAlarm(input.id) } : store.schedule(input.kind, input.label, due);
+    haMqtt.changed();
+    return json(response, 200, result);
   }
   // The launcher heard the wake word (WakeWord.java) and sent the 2 s around it: the home server's Whisper checks the
   // word is really in it, and the page stops listening if not (random wakes from a phone's videos, Dec 2026). Only
@@ -741,7 +1135,7 @@ async function api(request, response, url) {
     if (!homeOn(config)) return json(response, 200, { checked: false });
     try {
       const said = await transcribe(withHome(config, { stt: true }), string(input.clip, 200_000), AbortSignal.timeout(3000));
-      return json(response, 200, { checked: true, heard: wakeHeard(said) });
+      return json(response, 200, { checked: true, heard: wakeHeardFor(said, string(input.word, 40)) });
     } catch (error) { return json(response, 200, { checked: false, problem: message(error) }); }
   }
   const session = sessionFrom(url);
@@ -795,6 +1189,8 @@ async function api(request, response, url) {
 const server = createServer(async (request, response) => {
   try {
     const remote = !loopback(request.socket.remoteAddress), path = (request.url || '').split('?')[0];
+    // Casting apps on the Wi-Fi talk to the speaker part without pairing, as to any network speaker (lib/dlna.mjs).
+    if (path.startsWith('/dlna/')) return await dlna.handle(request, response);
     if (remote && lan && path === '/pair' && request.method === 'GET') return pairPage(request, response, new URL(request.url, 'http://jaxels.invalid'));
     if (!paired(request)) {
       // A browser that has not paired yet is sent to the code page; anything else is refused.
@@ -829,7 +1225,10 @@ const server = createServer(async (request, response) => {
 
 const timers = setInterval(() => {
   if (!sessions.size) return;
-  for (const alarm of store.takeDue(Date.now())) for (const s of sessions.values()) send(s, 'alarm', { alarm });
+  for (const alarm of store.takeDue(Date.now())) {
+    if (alarm.kind === 'alarm') lastRang = { label: alarm.label, at: Date.now() };
+    for (const s of sessions.values()) send(s, 'alarm', { alarm });
+  }
 }, 500);
 const keepAlive = setInterval(() => { for (const s of sessions.values()) send(s, 'heartbeat'); }, 17000);
 const warmer = setInterval(() => { void warmHome().catch(() => {}); }, 60_000);
@@ -845,6 +1244,7 @@ server.listen(port, bindHost, () => {
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Stop the old simulator or set JAXELS_PORT.` : error.message); process.exit(1); });
 for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => {
   clearInterval(timers); clearInterval(keepAlive); clearInterval(warmer);
+  spotify.stop(); dlna.stop(); airplay.stop(); haMqtt.stop();
   for (const session of sessions.values()) { clean(session); session.response.end(); }
   server.close(() => { store.close(); process.exit(0); });
   setTimeout(() => process.exit(0), 1500).unref();
