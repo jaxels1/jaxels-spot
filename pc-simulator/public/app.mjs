@@ -10,6 +10,7 @@ import { MusicPlayer } from './music.mjs';
 import { createPlayerView } from './player-view.mjs';
 import { createMicScreen } from './mic-screen.mjs';
 import { TextPerformer, cueFilter, firstImpression, parseCue } from './performance.mjs';
+import { Screen, listItems, numberIn, parseScreenCue } from './screen.mjs';
 import { normalizeGesture, tuneExpression } from './agent-eyes.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -69,7 +70,7 @@ let textActing = false, textSettle;
 // Tool work, searches and visuals wait their turn in the same queue, so "let me check" finishes before the loading face.
 const performer = new TextPerformer({
   gesture: (gesture) => { if (baseMode !== 'muted') sendShell('gesture', gesture); },
-  cue: (event) => applyFaceEvent(event),
+  cue: (event) => (event.type === 'screen' ? screen.handle(event) : applyFaceEvent(event)),
   active: (on) => {
     // With speech off, the performer drives the talking face. With speech on, audio does, and this only refreshes busy state.
     clearTimeout(textSettle);
@@ -80,6 +81,12 @@ const performer = new TextPerformer({
 function sendShell(command, data = {}) {
   if (shellReady) shell.contentWindow.postMessage({ jaxelsShell: command, ...data }, location.origin);
 }
+// What the model asks to show while it talks (screen.mjs): a list, a picture, a number, choices, a recipe's steps.
+const screen = new Screen(shell.parentElement, {
+  look: (gesture) => { if (baseMode !== 'muted') sendShell('gesture', gesture); },
+  picture: async (query) => (await api(`picture?q=${encodeURIComponent(query)}`)).src || '',
+  choose: (text) => { void submit({ text }); },
+});
 window.addEventListener('message', (event) => {
   if (event.origin !== location.origin || event.source !== shell.contentWindow) return;
   if (event.data?.jaxelsShell === 'menu-progress') {
@@ -222,11 +229,22 @@ function syncMicScreen() {
   if (cover) { showEyes('normal'); sendShell('covered', { covered: true }); } else sendShell('covered', { covered: false });
 }
 
-function heardWakePhrase() {
+// clip is the sound around the word from the Spot's launcher: while jaxels listens, the home server's Whisper checks the
+// word is really in it (server.mjs, /api/wake-check). If not, listening stops quietly and nothing is asked.
+function heardWakePhrase(clip, score) {
   if (micState) return;
   chimeUntil = performance.now() + 400;
   void audio.chime().catch(() => {});
   void startCapture(true);
+  const recording = capture;
+  if (!clip || !recording) return;
+  const scored = Number.isFinite(score) ? `score ${score.toFixed(2)}` : 'heard';
+  recording.wakeCheck = api('wake-check', { clip }).then((result) => {
+    if (!result.checked || result.heard) { log(`Wake phrase · ${scored}${result.checked ? ', confirmed' : ''}`); return true; }
+    log(`Wake phrase · ${scored}, not confirmed: ignored`);
+    if (capture === recording) { discardCapture(); setMode('idle'); }
+    return false;
+  }, () => true);
 }
 
 function displayExpression(spec, duration, { action, value, name, agent = false, onReturn } = {}) {
@@ -284,16 +302,33 @@ function cueEvent(raw) {
 // Splits a spoken sentence into its words, punctuation and cues, each with its place in the spoken text.
 // As the voice reaches each word, everything up to it is performed, so reactions land on the word being said.
 function voicedSentence(text) {
-  const parts = [];
+  const parts = [], shown = [];
   let clean = '';
   const filter = cueFilter((words) => { parts.push({ at: clean.length, words }); clean += words; },
-    (raw) => { const event = cueEvent(raw); if (event) parts.push({ at: clean.length, event }); });
+    (raw) => {
+      const event = cueEvent(raw);
+      if (event) { parts.push({ at: clean.length, event }); return; }
+      const cue = parseScreenCue(raw);
+      if (cue) shown.push({ at: clean.length, cue });
+    });
   filter.push(text); filter.finish();
   const lead = clean.length - clean.trimStart().length, items = [];
   for (const part of parts) {
     if (part.event) { items.push({ at: Math.max(0, part.at - lead), event: part.event }); continue; }
     for (const token of part.words.matchAll(/[\p{L}\p{N}'’]+|[^\s\p{L}\p{N}]+/gu)) items.push({ at: Math.max(0, part.at + token.index - lead), words: token[0] });
   }
+  // Screen cues (screen.mjs): each thing in a list as it is said, a number as it is said, a picture or choices at once.
+  for (const { at, cue } of shown) {
+    const from = (offset) => Math.max(0, at + offset - lead), rest = clean.slice(at);
+    const screenEvent = (extra) => ({ type: 'screen', cue: true, ...extra });
+    if (cue.kind === 'list') for (const item of listItems(rest)) items.push({ at: from(item.at), event: screenEvent({ kind: 'item', text: item.text }) });
+    else if (cue.kind === 'number') { const found = numberIn(rest); if (found) items.push({ at: from(found.at), event: screenEvent({ kind: 'number', ...found }) }); }
+    else {
+      if (cue.kind === 'picture') void screen.prefetch(cue.arg);
+      items.push({ at: from(0), event: screenEvent({ kind: cue.kind, arg: cue.arg }) });
+    }
+  }
+  items.sort((a, b) => a.at - b.at);
   let next = 0;
   const release = (upTo) => {
     while (next < items.length && items[next].at <= upTo) {
@@ -416,13 +451,14 @@ async function submit(input) {
   const queued = requestEpoch;
   await interrupted;
   if (queued !== requestEpoch) return;
-  note(''); useStandardFace();
-  const turn = uuid(); currentTurn = turn; reply = null; performer.reset(); works.clear(); setMode(input.audio ? 'listening' : 'thinking');
+  note(''); useStandardFace(); powerAfterReply = ''; // a new request: an earlier "Bye!" cut off powers nothing off
+  const turn = uuid(); currentTurn = turn; screen.newTurn(turn); reply = null; performer.reset(); works.clear(); setMode(input.audio ? 'listening' : 'thinking');
   if (!(input.text && firstImpression(input.text)) && cutOff) sendShell('gesture', { gesture: 'blink', source: 'auto' });
   react(input.text);
   // The Spot's system voice is Android's text-to-speech engine; LineageOS has none, so Gemini speaks instead.
   const voice = spot && state.settings?.tts.service === 'browser' && !native('ttsReady') && state.settings?.providers?.gemini?.hasKey ? 'gemini' : undefined;
-  try { await api('turn', { ...input, turn, speak: !remote, voice }); }
+  // The volume goes along, so "turn it up" starts from where it is (lib/device.mjs).
+  try { await api('turn', { ...input, turn, speak: !remote, voice, volume: Number($('volume').value) }); }
   catch (error) { if (currentTurn === turn) { currentTurn = ''; note(error.message, true); setMode('idle'); } }
 }
 
@@ -520,6 +556,8 @@ async function finishCapture() {
     }
     // The follow-up window passed with nothing said: back to waiting for the wake word, no error.
     if (recording.followUp && !recording.spoke) { setMode('idle'); return; }
+    // A wake the check turned away asks nothing (heardWakePhrase); a slow check lets it through after 3.5 s.
+    if (recording.wakeCheck && !(await Promise.race([recording.wakeCheck, new Promise((done) => setTimeout(done, 3500, true))]))) { setMode('idle'); return; }
     if (!recording.chunks.length) throw new Error('No microphone audio was captured.');
     const waveform = new Uint8Array(recording.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
     let offset = 0; for (const chunk of recording.chunks) { waveform.set(new Uint8Array(chunk), offset); offset += chunk.byteLength; }
@@ -580,6 +618,24 @@ function setVolume(value) {
   value = clamp(Number(value), 0, 100); $('volume').value = value; $('volume-value').value = `${value}%`;
   // On the Spot the hardware volume does the attenuation, so the page plays at full level.
   audio.setVolume(spot ? 1 : value / 100); localStorage.setItem('jaxels-volume', value);
+}
+
+// Asked by voice (lib/device.mjs): the volume changes at once, so its "Volume 6." is heard at the new level. Turning
+// off or restarting waits for the turn's end and then until "Bye!" has been heard (powerAfterReply, in 'done').
+// Only the Spot itself does it; the PC simulator says so instead.
+let powerAfterReply = '';
+function deviceRequest({ volume, power: action }) {
+  if (Number.isFinite(volume)) { changeVolume(volume); if (spot) native('setVolume', Number($('volume').value)); }
+  if (action === 'off' || action === 'restart') powerAfterReply = action;
+}
+function powerWhenQuiet(action) {
+  const until = performance.now() + 15000;
+  const go = () => {
+    if ((played || audio.pending) && performance.now() < until) { setTimeout(go, 200); return; }
+    if (typeof window.JaxelsSpot?.power === 'function') native('power', action);
+    else note(action === 'off' ? 'On the Spot, jaxels would shut down now.' : 'On the Spot, jaxels would restart now.');
+  };
+  setTimeout(go, 300);
 }
 
 function playAlarm(alarm) {
@@ -653,6 +709,8 @@ function receive(event) {
       // Once the last word is heard, the eyes hand the turn over: eye contact, held longer with a tilt after a question.
       if (reply) staged(() => sendShell('attend', { kind: asked ? 'question' : 'yield', ms: asked ? 4800 : 1800 }));
       currentTurn = ''; reply = null; nativeUser = null; setMode('idle');
+      staged(() => screen.replyDone()); // after the last word is heard
+      if (powerAfterReply) { powerWhenQuiet(powerAfterReply); powerAfterReply = ''; listenAgain = false; break; }
       // jaxels asked something it needs at once ("Which song?"): once it has said it, it listens for the answer.
       // Otherwise, after a reply, the Spot keeps listening a few seconds for a follow-up (settings, followUp), without
       // the wake word: it starts once the last word has been heard, so it never hears itself. Not while music plays:
@@ -672,7 +730,9 @@ function receive(event) {
       break;
     }
     case 'listen-again': listenAgain = !remote; break;
-    case 'error': resetPerformance(); searches.clear(); currentTurn = ''; note(data.message, true); log(data.message); setMode('idle');
+    case 'device': if (!remote) deviceRequest(data); break;
+    case 'screen': if (!remote) screen.steps(data); break;
+    case 'error': powerAfterReply = ''; resetPerformance(); searches.clear(); currentTurn = ''; note(data.message, true); log(data.message); setMode('idle');
       if (baseMode !== 'muted') sendShell('gesture', { gesture: 'droop', strength: .5, duration_ms: 1200, source: 'auto' });
       if (data.title && spot && !remote) sendShell('notice', { text: data.title, subtitle: data.hint, ms: 6000 });
       break;
@@ -983,6 +1043,7 @@ let powerOpen = false, powerFade = false, powerTimer;
 // drawn at all (their frame loop stops); 'over' popped up over the dimmed player, drawn see-through.
 let eyesLeaving = 0;
 function showEyes(state) {
+  if (state !== 'normal') screen.clear(); // the music player takes the screen
   const bezel = shell.parentElement;
   clearTimeout(eyesLeaving);
   if (state === 'over') {
@@ -1066,9 +1127,9 @@ onSpot('mic', ({ state: phase, reason }) => {
 });
 onSpot('resume', () => { wake(); updateFace(true); });
 // The launcher heard the wake phrase. It has already let the microphone go and stopped listening.
-onSpot('wake', () => {
+onSpot('wake', ({ clip, score } = {}) => {
   wakeAsked = null;
-  if (!muted && !capture && !handsFree && online) { lastInteraction = performance.now(); wake(); heardWakePhrase(); }
+  if (!muted && !capture && !handsFree && online) { lastInteraction = performance.now(); wake(); heardWakePhrase(clip, score); }
   syncWake();
 });
 onSpot('wake-state', ({ state: listening, problem }) => {

@@ -6,7 +6,7 @@ const DUCK_MS = 250;
 export class MusicPlayer {
   constructor({ api, log, note, level, onTrack = () => {} }) {
     this.api = api; this.log = log; this.note = note; this.level = level; this.onTrack = onTrack;
-    this.queue = []; this.index = -1; this.errors = 0; this.refilling = false; this.paused = false;
+    this.queue = []; this.index = -1; this.errors = 0; this.refilling = false; this.paused = false; this.repeat = false;
     this.element = null; this.ramp = 0; this.pausedAt = 0; this.retried = ''; this.handled = ''; this.retry = 0;
     this.onChange = () => {}; this.onProgress = () => {}; this.onState = () => {};
   }
@@ -14,12 +14,13 @@ export class MusicPlayer {
   get track() { return this.queue[this.index] || null; }
   get playing() { return Boolean(this.element && this.track && !this.paused && !this.element.paused); }
 
-  command({ action, tracks }) {
-    if (action === 'play') { this.queue = tracks || []; this.index = -1; this.errors = 0; this.paused = false; this.next(); return; }
+  command({ action, tracks, repeat = false }) {
+    if (action === 'play') { this.queue = tracks || []; this.index = -1; this.errors = 0; this.paused = false; this.repeat = Boolean(repeat); this.next(); return; }
     if (!this.track) return;
     if (action === 'pause') { this.paused = true; this.pausedAt = performance.now(); this.element?.pause(); this.report(); }
     else if (action === 'resume') { this.paused = false; void this.element?.play().catch((error) => this.failed(error)); this.report(); }
     else if (action === 'next') { this.paused = false; this.next(); }
+    else if (action === 'repeat' || action === 'repeat-off') { this.repeat = action === 'repeat'; this.report(); }
     else if (action === 'previous') {
       this.paused = false;
       // Like a music app: a few seconds in, "go back" starts the song again; at its start, it goes to the one before.
@@ -44,7 +45,12 @@ export class MusicPlayer {
   create() {
     const element = new Audio();
     element.preload = 'auto';
-    element.onended = () => { this.errors = 0; this.next(); };
+    // On repeat the song starts again when it ends (the lyrics follow its position: onseeked/onplay below).
+    element.onended = () => {
+      this.errors = 0;
+      if (this.repeat && this.track) { element.currentTime = 0; void element.play().catch((error) => this.failed(error)); return; }
+      this.next();
+    };
     element.ontimeupdate = () => this.onProgress();
     // The lyrics follow the song's own position: a jump, a stall or a restart re-syncs them.
     element.onseeked = element.onpause = element.onplay = element.onwaiting = () => { this.onChange(); this.onState(); };
@@ -95,7 +101,7 @@ export class MusicPlayer {
 
   stop() {
     if (this.element) { this.element.pause(); this.element.removeAttribute('src'); this.element.load(); }
-    this.queue = []; this.index = -1; this.paused = false;
+    this.queue = []; this.index = -1; this.paused = false; this.repeat = false;
     this.report();
   }
 
@@ -118,7 +124,7 @@ export class MusicPlayer {
   report() {
     this.onChange(); this.onState();
     const track = this.track;
-    void this.api('music/state', { track: track ? { id: track.id, title: track.title, artist: track.artist } : null, playing: Boolean(track) && !this.paused })
+    void this.api('music/state', { track: track ? { id: track.id, title: track.title, artist: track.artist } : null, playing: Boolean(track) && !this.paused, repeat: Boolean(track) && this.repeat })
       .catch(() => {});
   }
 }

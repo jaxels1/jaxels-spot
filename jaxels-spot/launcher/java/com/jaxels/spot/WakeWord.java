@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.util.Base64;
 import android.util.Log;
 
 import org.json.JSONException;
@@ -47,14 +48,20 @@ final class WakeWord {
     /** How sure the model must be (0 to 1): openWakeWord's usual 0.5, and higher while music plays, whose singing can
      * sound like the word. Not measured on the Spot: chosen Dec 6 2026 after too many wakes from music and talk. */
     static final float THRESHOLD = .5f, MUSIC_THRESHOLD = .7f;
-    /** How many 80 ms steps in a row must reach it: one moment that only looks like the word is not enough. */
-    static final int IN_A_ROW = 2;
+    /** How many 80 ms steps in a row must reach it. Was 2; the user asked for 1 (Dec 6 2026) after the Spot logged
+     * single steps of .64, .70 and .99 that did not wake it. On the test clips, 1 also wakes "wake-after-talk" (one step
+     * at .995, missed with 2) and "the computer is…" (it says the word); the clips without the word stay at 0. */
+    static final int IN_A_ROW = 1;
     /** The same for HEY_MODEL, which is more sure of what it hears but holds its score briefly: measured Dec 6 2026 on
      * the Spot, a clip it hears reaches .9 for 2 steps only, and "computer" alone or "the computer is on my desk" never
      * pass .025, so one step is enough. The user found .5 too deaf; live tries of theirs that missed with music playing
      * scored .068, .159, .201 and .265 (logged near misses, Dec 6 2026), so the bar is .12, and .15 while music plays. */
     static final float HEY_THRESHOLD = .12f, HEY_MUSIC_THRESHOLD = .15f;
     static final int HEY_IN_A_ROW = 1;
+    /** The sound around a wake (2 s before it and 160 ms after) goes with the "wake" event: the brain has the home
+     * server's Whisper check that the word was really said (server.mjs, /api/wake-check), and the page stops listening
+     * if not. Added Dec 7 2026 after random wakes overnight while the user scrolled on their phone. */
+    static final int CLIP_CHUNKS = 25, AFTER_CHUNKS = 2;
 
     private final HomeActivity home;
     private final Object lock = new Object();
@@ -132,6 +139,10 @@ final class WakeWord {
         AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, size);
         boolean woke = false;
+        float wokeScore = 0;
+        String clip = null;
+        short[][] ring = new short[CLIP_CHUNKS + AFTER_CHUNKS][Detector.CHUNK];
+        int filled = 0, after = -1;
         try {
             if (mic.getState() != AudioRecord.STATE_INITIALIZED) throw new IOException("the microphone did not open");
             mic.startRecording();
@@ -147,10 +158,18 @@ final class WakeWord {
                     read += n;
                 }
                 if (read < chunk.length) continue;
+                System.arraycopy(ring, 1, ring, 0, ring.length - 1);  // 27 references: no copying of sound
+                ring[ring.length - 1] = chunk.clone();
+                filled = Math.min(ring.length, filled + 1);
+                if (after >= 0) { if (++after >= AFTER_CHUNKS) { woke = true; break; } continue; }
                 float bar = needsHey ? (strict ? HEY_MUSIC_THRESHOLD : HEY_THRESHOLD) : (strict ? MUSIC_THRESHOLD : THRESHOLD);
                 float score = detector.feed(chunk);
                 sure = score >= bar ? sure + 1 : 0;
-                if (sure >= inARow) { woke = true; break; }
+                if (sure >= inARow) {
+                    wokeScore = score; after = 0;
+                    if (AFTER_CHUNKS == 0) { woke = true; break; }
+                    continue;
+                }
                 if (score >= .05f) near = Math.max(near, score);
                 else if (near > 0) {
                     Log.i(HomeActivity.TAG, String.format(Locale.ROOT, "wake word: near miss, score %.3f (needs %.2f)", near, bar));
@@ -160,13 +179,23 @@ final class WakeWord {
         } finally {
             try { mic.stop(); } catch (IllegalStateException ignored) { }
             mic.release();
+            if (woke) clip = clipOf(ring, filled);
         }
         if (woke) {
             synchronized (lock) { wanted = false; }
-            Log.i(HomeActivity.TAG, "wake word heard");
-            home.send("wake", new JSONObject());
+            Log.i(HomeActivity.TAG, String.format(Locale.ROOT, "wake word heard, score %.3f", wokeScore));
+            JSONObject wake = new JSONObject();
+            try { wake.put("score", (double) wokeScore); if (clip != null) wake.put("clip", clip); } catch (JSONException ignored) { }
+            home.send("wake", wake);
         }
         state(wanted() ? "listening" : "off", null);
+    }
+
+    /** The last filled chunks, oldest first, as 16 kHz 16-bit little-endian PCM in base64. */
+    private static String clipOf(short[][] ring, int filled) {
+        ByteBuffer bytes = ByteBuffer.allocate(filled * Detector.CHUNK * 2).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = ring.length - filled; i < ring.length; i++) for (short sample : ring[i]) bytes.putShort(sample);
+        return Base64.encodeToString(bytes.array(), Base64.NO_WRAP);
     }
 
     private void state(String state, String problem) {

@@ -1,6 +1,6 @@
 # Microphone mode's player on the PC (started by relay.mjs): plays the Spot's microphone, raw 16-bit mono PCM on
 # stdin, into a Windows playback device, normally "CABLE Input" of VB-Audio Virtual Cable. Programs on the PC then use
-# "CABLE Output" as their microphone. Uses Windows' own audio APIs (mic-sink.cs): nothing to install but VB-Cable.
+# "CABLE Output" (renamed "Spot Mic" on the PC, Dec 6 2026) as their microphone. Uses Windows' own audio APIs (mic-sink.cs): nothing to install but VB-Cable.
 # It cleans the sound up first, like a call app: noise suppression, echo suppression (what this PC's speakers play is
 # taken back out of the Spot's microphone) and an even level. It adds about 11 ms of delay. See mic-sink.cs.
 #   -Find      prints the full name of the device and exits (exit code 3 when there is none)

@@ -7,15 +7,19 @@ import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openStore, string } from './lib/state.mjs';
 import { complete, getProvider, listModels, parseArguments } from './lib/providers.mjs';
-import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, lengthPrompt, localPerformancePrompt, localSearchPrompt, performancePrompt, searchPrompt, spokenTime, stallLine, timePrompt, toolsFor } from './lib/tools.mjs';
+import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, lengthPrompt, localPerformancePrompt, localSearchPrompt, performancePrompt, screenPrompt, searchPrompt, spokenTime, stallLine, timePrompt, toolFits, toolsFor } from './lib/tools.mjs';
 import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
 import { normalizeGesture, tuneExpression } from './public/agent-eyes.mjs';
 import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
-import { checkHome, cloudTrouble, homeOn, homeParts, rest, useInternetStatus, withHome } from './lib/home-server.mjs';
+import { checkHome, cloudTrouble, homeBase, homeOn, homeParts, rest, useInternetStatus, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
 import { confirmation, musicCommand, quickCommand, spokenDuration, spokenWhen, withoutWake } from './lib/quick.mjs';
 import { quickNote, textOnly, trimmed } from './lib/conversation.mjs';
+import { deviceCommand, volumeFor, volumeLevel } from './lib/device.mjs';
+import { findPicture, sendPicture } from './lib/pictures.mjs';
+import { stepLine, stepsCommand, stepsFrom } from './lib/steps.mjs';
+import { listItems, parseScreenCue, pictureAsked, screenAsk, screenHint } from './public/screen.mjs';
 import { findMusic, lyricsFor, moreMusic, musicPick, prepareMusic, relayMusic, useRelay } from './lib/music.mjs';
 import { createInternet } from './lib/internet.mjs';
 
@@ -107,10 +111,13 @@ function send(session, type, data = {}) {
 }
 
 // Music actions after which jaxels does not listen for a follow-up (it would duck the music it just started).
-const MUSIC_ON = new Set(['play', 'resume', 'next', 'previous']);
+const MUSIC_ON = new Set(['play', 'resume', 'next', 'previous', 'repeat', 'repeat-off']);
 // Small home models answer a follow-up on its own ("how many people live there?" about the world, not the city just named).
 const FOLLOW_ON = 'Questions follow on from the conversation: "how many people live there" right after a city means that city.';
 // What Whisper writes for a moment with no words in it (room noise, a breath) in the follow-up window.
+// The wake word as Whisper writes it down, generously ("Computer", "compute her", "commuter"): a real call that is
+// turned away is worse than a false wake let through.
+const wakeHeard = (said) => /comput|compu|puter|pewter|kompu|commuter/i.test(String(said || ''));
 const NOTHING_SAID = /^\W*(?:you|thank you|thanks|thanks for watching|bye|okay|ok|um+|uh+|hmm+|mm+)\W*$/i;
 const clampFollowUp = (seconds) => Math.min(15, Math.max(0, Number(seconds) || 0));
 
@@ -126,6 +133,40 @@ function situation(now = new Date()) {
     ? `${item.label || 'a'} timer, ${spokenDuration(Math.max(1, Math.round((item.due - now) / 1000)))} left`
     : `${item.label || `a ${item.kind}`} at ${spokenWhen(item.due, now)}`).join('; ')}.`);
   return parts.join(' ');
+}
+
+/** The model's instructions. On the home model they never change from turn to turn (the clock rides in the note before
+ * each question), so it reads them once and keeps them. */
+function systemPrompt(config, local, voiced, clock = '', now = '') {
+  return `${config.personality}\nUse tools for real actions.${local ? ' Most questions need no tool: answer them in words. Call a tool only when the question asks for exactly what that tool does.' : ''} To play music, call play_music; never say music is playing unless play_music returned it. For arithmetic, call calculate. ${FOLLOW_ON}${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`}${voiced ? ` ${screenPrompt}` : ''} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time and what is going on: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : `${clock}${now ? ` ${now}` : ''}`}`;
+}
+
+// The home model reads its instructions and tools (about 2,100 tokens) in 6 to 17 s on the home server's CPU, and
+// remembers them while it stays loaded: a question after that is read in under a second (measured Dec 8 2026). So the
+// brain has it read them before anyone asks: when it starts, and whenever the model is found not loaded (the home
+// server restarted). It looks once a minute (GET /api/ps, which changes nothing).
+let turnsRunning = 0, warming = false, warmedFor = '';
+function homeChat(saved = store.config) {
+  if (saved.provider === 'ollama') return saved;
+  return saved.homeServer?.use === 'local' && homeBase(saved) ? withHome(saved, { chat: true }) : null;
+}
+async function warmHome() {
+  const config = homeChat();
+  if (!config || warming || turnsRunning) return;
+  const provider = getProvider(config, 'ollama'), base = String(provider.url || '').replace(/\/+$/, '');
+  if (!base || !provider.model) return;
+  warming = true;
+  try {
+    const system = systemPrompt(config, true, true), key = `${base} ${provider.model} ${system.length}`;
+    const loaded = await fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(3000) }).then((r) => r.json())
+      .then((ps) => (ps.models || []).some((m) => m.name === provider.model || m.model === provider.model), () => null);
+    if (loaded === null || (loaded && warmedFor === key)) return;
+    // The reply itself is not wanted: the request stops at its first word, once the prompt has been read.
+    const stop = new AbortController(), began = performance.now();
+    await complete(provider, [{ role: 'user', text: 'Hello.' }], system, toolsFor(config, true), () => stop.abort(), stop.signal).catch(() => {});
+    if (!turnsRunning) warmedFor = key;
+    console.log(`Home model ready: instructions read in ${((performance.now() - began) / 1000).toFixed(1)} s`);
+  } finally { warming = false; }
 }
 
 function clean(session) {
@@ -174,14 +215,23 @@ function voiceTrouble(error) {
   return { title: 'Voice failed', hint: 'Details are in Activity', message: `The voice failed: ${text.slice(0, 140)}` };
 }
 
+// Whether at in text is inside a [[cue]], or one still being written: a sentence never ends there ([[picture: x]]
+// was cut at its colon, and "[[picture:" was spoken).
+const inCue = (text, at) => text.lastIndexOf('[[', at) > text.lastIndexOf(']]', at);
+
 function sentenceQueue(deliver) {
   let pending = '';
   return {
     append(text) {
       pending += text;
       while (pending.length) {
-        const match = /[.!?…](?:\s|$)|[;:]\s/.exec(pending);
-        const boundary = match ? match.index + 1 : pending.length >= 145 ? pending.lastIndexOf(' ', 125) : -1;
+        let boundary = -1;
+        for (const match of pending.matchAll(/[.!?…](?:\s|$)|[;:]\s/g)) if (!inCue(pending, match.index)) { boundary = match.index + 1; break; }
+        if (boundary < 0 && pending.length >= 145) {
+          boundary = pending.lastIndexOf(' ', 125);
+          if (boundary >= 0 && inCue(pending, boundary)) boundary = pending.lastIndexOf('[[', boundary);
+          if (boundary <= 0) boundary = -1;
+        }
         if (boundary < 0) break;
         const sentence = pending.slice(0, boundary).trim(); pending = pending.slice(boundary).trimStart();
         if (sentence) deliver(sentence);
@@ -218,7 +268,32 @@ async function turn(session, input) {
       return { error: `Music cannot play right now: ${message(error)}` };
     }
   };
-  const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal, playMusic, (on, sig) => { busy = true; return micRequest(session, on, sig); });
+  // The Spot itself (lib/device.mjs): its volume changes on the page at once; turning it off or restarting only asks, and
+  // the page listens for the yes, which the next turn hears (pendingPower). Nothing powers off without that yes.
+  let volumeNow = Number(input.volume);
+  const askPower = (action) => { session.pendingPower = { action, at: Date.now() }; emit('listen-again', {}); };
+  const device = {
+    volume: (args) => {
+      const next = volumeFor(args, volumeNow);
+      if (next === null) return { error: 'Give a level from 0 to 10, or change up or down.' };
+      volumeNow = next; emit('device', { volume: next });
+      return { volume: volumeLevel(next) };
+    },
+    power: (action) => {
+      if (!['off', 'restart'].includes(action)) return { error: 'action is off or restart.' };
+      askPower(action);
+      return { asked: action, waiting_for: 'the user to say yes' };
+    },
+    // A recipe or how-to on the screen, one step at a time (lib/steps.mjs); the first step is said at once.
+    steps: (input) => {
+      const shown = stepsFrom(input);
+      if (!shown) return { error: 'Give at least two steps.' };
+      session.steps = { ...shown, index: 0, at: Date.now() };
+      emit('screen', { kind: 'steps', ...shown, index: 0 });
+      return { showing: 'step 1', steps: shown.steps.length, say: stepLine(shown.steps, 0) };
+    },
+  };
+  const tool = createExecutor(store, emit, (q, sig) => cameraRequest(session, q, sig), signal, playMusic, (on, sig) => { busy = true; return micRequest(session, on, sig); }, device);
   let text = string(input.text, 4000), playQueue = Promise.resolve(), heard = false, firstToken = true, busy = false, quiet = false;
   const voiced = input.speak !== false && saved.tts.service !== 'off';
   // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
@@ -229,11 +304,12 @@ async function turn(session, input) {
   let config = atHome ? withHome(asked, atHome) : asked;
   if (atHome && Object.values(atHome).some(Boolean)) emit('log', { text: `Home server · ${Object.keys(atHome).filter((part) => atHome[part]).join(', ')}` });
   let voice = config;
-  let voiceFailed = false, batch = [];
+  let voiceFailed = false, batch = [], wordsSaid = false, screenCued = false, pictured = false, listWanted = false, listed = false, numberWanted = false, numbered = false;
   const say = (sentence) => {
     // Cues ride inside their sentence so the face acts them as the words are heard; the voice never reads them.
     const spoken = sentence.replace(CUE_PATTERN, ' ').replace(/\s+/g, ' ').trim();
     if (!spoken) { playQueue = playQueue.then(() => { if (!signal.aborted) emit('speak', { text: sentence }); }); return; }
+    wordsSaid = true;
     const sayWith = voice;
     const synthesis = speech(sayWith, spoken, signal).catch((error) => {
       // A cloud voice that fails mid-reply hands this and later sentences to the home server's voice.
@@ -260,6 +336,18 @@ async function turn(session, input) {
   let spokeFirst = false;
   const pipeline = sentenceQueue((sentence) => {
     if (!voiced) return;
+    // Asked for a list, the home model named the things with no cue in a quarter of its answers (Dec 7 2026): the first
+    // sentence that names three or more is shown as the list.
+    if (listWanted && !listed && !sentence.includes('[[list]]') && listItems(sentence.replace(CUE_PATTERN, ' ')).length >= 3) sentence = `[[list]] ${sentence}`;
+    if (sentence.includes('[[list]]')) listed = true;
+    // Asked how tall, far or many, the brain puts up the number itself: the model writing [[number]] cost it about 5
+    // more tokens (0.2 s at 24 a second on the home server), and the hint asking for it 20 more to read.
+    if (numberWanted && !numbered && !sentence.includes('[[number]]')) {
+      // The first number standing as a word of its own (not the 2 in K2), outside any cue.
+      const at = sentence.replace(/\[\[[^\]]*\]\]/g, (cue) => ' '.repeat(cue.length)).search(/(?<![\p{L}\p{N}.,'’-])\d/u);
+      if (at >= 0) sentence = `${sentence.slice(0, at)}[[number]] ${sentence.slice(at)}`;
+    }
+    if (sentence.includes('[[number]]')) numbered = true;
     if (!batched() || !spokeFirst) { spokeFirst = true; say(sentence); } else batch.push(sentence);
   });
   const speakNow = () => {
@@ -271,7 +359,16 @@ async function turn(session, input) {
     if (firstToken) { firstToken = false; metric('First text'); }
     emit('delta', { text: value }); pipeline.append(value);
   }, (raw) => {
+    let shown = parseScreenCue(raw);
+    // Asked for a list, it sometimes put up a picture of each thing instead ("[[picture: jupiter]] Jupiter, [[picture:
+    // saturn]] Saturn"): the first becomes the list, the others go.
+    if (shown?.kind === 'picture' && listWanted) { if (listed) return; raw = 'list'; shown = parseScreenCue(raw); }
+    if (shown?.kind === 'list') { if (listed) return; listed = true; }
+    // One picture an answer (asked for good houseplants, the home model put up three, one after another).
+    if (shown?.kind === 'picture') { if (pictured) return; pictured = true; void findPicture(config, shown.arg).catch(() => {}); }
+    if (shown) screenCued = true;
     if (voiced) { pipeline.append(`[[${raw}]]`); return; }
+    if (shown) return;
     const cue = parseCue(raw);
     if (!cue) return emit('log', { text: `Ignored eye cue · ${raw.slice(0, 48)}` });
     if (cue.expression) {
@@ -299,8 +396,8 @@ async function turn(session, input) {
         if (signal.aborted) return;
         if (!tracks.length) quick.reply = `I couldn't find ${quick.query}.`;
         else {
-          toPages('music', { action: 'play', tracks }); busy = true;
-          quick.reply = `[[nod]] Playing ${tracks[0].title}${tracks[0].artist ? ` by ${tracks[0].artist}` : ''}.`;
+          toPages('music', { action: 'play', tracks, repeat: Boolean(quick.repeat) }); busy = true;
+          quick.reply = `[[nod]] Playing ${tracks[0].title}${tracks[0].artist ? ` by ${tracks[0].artist}` : ''}${quick.repeat ? ' on repeat' : ''}.`;
         }
       } catch (error) {
         if (signal.aborted) return;
@@ -312,6 +409,20 @@ async function turn(session, input) {
       session.songAsked = Date.now();
       emit('listen-again', {});
     } else if (quick.music && quick.music !== 'none') { toPages('music', { action: quick.music }); if (MUSIC_ON.has(quick.music)) busy = true; }
+    if (quick.device) {
+      if (Number.isFinite(quick.device.volume)) volumeNow = quick.device.volume;
+      emit('device', quick.device);
+      // Shutting down: no follow-up listening after "Bye!".
+      if (quick.device.power) busy = true;
+    }
+    if (quick.confirm) askPower(quick.confirm);
+    if (quick.steps) {
+      if (quick.steps.done) { session.steps = null; emit('screen', { kind: 'steps', done: true }); }
+      else {
+        Object.assign(session.steps, { index: quick.steps.index, at: Date.now() });
+        emit('screen', { kind: 'steps', title: session.steps.title, steps: session.steps.steps, index: quick.steps.index });
+      }
+    }
     if (quick.tool) {
       const done = await tool(quick.tool, quick.input);
       if (done?.error) quick.reply = `Sorry, I couldn't set that timer. ${done.error}`;
@@ -358,8 +469,14 @@ async function turn(session, input) {
       // Just after "Which song?", a short answer is the song.
       const askedSong = Date.now() - (session.songAsked || 0) < 30_000;
       session.songAsked = 0;
+      // Just after "Shut down?", a yes turns it off and a no keeps it on; anything else is asked as usual.
+      const pending = session.pendingPower && Date.now() - session.pendingPower.at < 30_000 ? session.pendingPower.action : null;
+      session.pendingPower = null;
       const command = withoutWake(text, config.wakePhrase);
-      quick = quickCommand(command, store.alarms()) || musicCommand(command, nowPlaying, askedSong);
+      // While a recipe's steps are shown, "next", "go back" and "repeat" move through them (lib/steps.mjs).
+      const stepsNow = session.steps && Date.now() - session.steps.at < 3 * 3600_000 ? session.steps : null;
+      const moved = stepsCommand(command, stepsNow);
+      quick = (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || quickCommand(command, store.alarms()) || musicCommand(command, nowPlaying, askedSong);
       if (quick) { thinking.abort(); return true; }
       emit('state', { state: 'thinking' });
       if (held) { const waiting = held; held = null; for (const value of waiting) cues.push(value); }
@@ -387,15 +504,21 @@ async function turn(session, input) {
       // says so for the one question it comes with, which a small model heeds, unlike a rule in its instructions.
       // Told to keep answers short, it also stopped searching for the news ("I don't have real-time information"),
       // so a clear ask for something current gets the opposite hint.
+      const showFirst = local && voiced ? pictureAsked(text) : '';
+      listWanted = local && voiced && screenAsk(text) === 'list'; numberWanted = local && voiced && screenAsk(text) === 'number';
       const searchHint = (!local ? '' : !mayNeedSearch(text) ? ' The next question needs no web search: answer it from your own knowledge.'
         : mustSearch(text) ? ' The next question needs current information: use web_search for it, then answer from the results.' : '')
-        + (local && !wantsLong(text) ? ' Answer it in one or two short sentences.' : '');
+        + (local && !wantsLong(text) ? ' Answer it in one or two short sentences.' : '')
+        // A clear ask for a list, picture, number or steps: what to show (public/screen.mjs). Asked to show something,
+        // the brain shows it itself, and the model only says what it is.
+        + (local && voiced ? (showFirst ? ` A picture of ${showFirst} is on the screen now. Describe it in one sentence, in words; no tool is needed.` : screenHint(text)) : '');
       // What is going on right now (music, timers) rides with the clock, after the conversation, so it never makes
       // the home model read the conversation again.
       const now = situation();
       const timeNote = local ? { role: 'user', note: true, text: `(${clock}${now ? ` ${now}` : ''} Not a question: no reply needed.${searchHint})` } : null;
       const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
-      const system = `${config.personality}\nUse tools for real actions. To play music, call play_music; never say music is playing unless play_music returned it. For arithmetic, call calculate. ${FOLLOW_ON}${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result. ${local ? 'A note before each question gives the local date and time and what is going on: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : `${clock}${now ? ` ${now}` : ''}`}`;
+      if (showFirst) delta(`[[picture: ${showFirst}]]`); // shown with the first words said
+      const system = systemPrompt(config, local, voiced, clock, now);
       for (let step = 0; step < 5 && !signal.aborted; step++) {
         const result = await complete(provider, history, system, toolsFor(config, local), delta, thinking.signal)
           .catch((error) => { if (quick) return null; error.part ??= 'chat'; throw error; });
@@ -414,11 +537,15 @@ async function turn(session, input) {
         // Models often call a tool without a word first. jaxels still hesitates out loud before slow work.
         // A search for something that does not change ("what is eBay") is turned down without running: the model
         // answers from its own knowledge a second later, instead of 10 to 45 s of searching and a paragraph read out.
-        const needless = (call) => call.name === 'web_search' && !mayNeedSearch(text);
+        // On the home model a tool the question has no word for is turned down the same way (lib/tools.mjs toolFits).
+        const stray = (call) => local && !toolFits(call.name, text);
+        const needless = (call) => (call.name === 'web_search' && !mayNeedSearch(text)) || stray(call);
         if (firstToken) delta(stallLine(result.calls.filter((call) => !needless(call)).map((call) => call.name)));
         speakNow(); // What was said before a tool runs is heard before the wait, not after it.
         const results = await Promise.all(result.calls.slice(0, 12).map(async (call) => ({ role: 'tool', id: call.id,
-          name: call.name, providerId: call.providerId, result: needless(call)
+          name: call.name, providerId: call.providerId, result: stray(call)
+            ? { error: 'No tool is needed for this. Answer in words, in one or two short sentences.' }
+            : needless(call)
             ? { error: 'No search needed for this. Answer from your own knowledge, in one or two short sentences.' }
             : await tool(call.name, parseArguments(call.args)) })));
         if (hasSearchAnswer) {
@@ -437,7 +564,11 @@ async function turn(session, input) {
       else if (direct) history[history.indexOf(question)] = { role: 'user', text };
       if (!quick && !signal.aborted) session.history = trimmed(history);
     }
-    speakNow(); await playQueue;
+    speakNow();
+    // Something shown with no words at all (the home model once answered "show me a red panda" with the picture cue
+    // alone): jaxels still says something, so the picture does not appear in silence.
+    if (voiced && screenCued && !wordsSaid && !signal.aborted) { delta('Here you go.'); speakNow(); }
+    await playQueue;
     metric('Turn complete');
     // After a reply the Spot listens a few seconds more for a follow-up, without the wake word; not after music or
     // microphone mode starts, nor when nothing was said.
@@ -577,6 +708,10 @@ async function api(request, response, url) {
   // A song's audio or cover, from the home server's music service (lib/music.mjs).
   const relay = /^\/api\/music\/(audio|art)\/([\w-]{11})$/.exec(url.pathname);
   if (request.method === 'GET' && relay) return relayMusic(store.config, relay[1], relay[2], request, response, headers);
+  // Pictures for the screen (lib/pictures.mjs): found by name, then passed through.
+  if (action === 'GET /api/picture') return json(response, 200, await findPicture(store.config, string(url.searchParams.get('q'), 80)));
+  const picture = /^[/]api[/]picture[/](\d{1,9})$/.exec(url.pathname);
+  if (request.method === 'GET' && picture) return sendPicture(picture[1], response, headers);
   if (action === 'GET /api/music/lyrics') return json(response, 200, await lyricsFor(store.config, url.searchParams.get('id')));
   if (request.method !== 'POST') return json(response, 404, { error: 'Unknown API endpoint.' });
   const input = await body(request);
@@ -598,9 +733,20 @@ async function api(request, response, url) {
     const due = input.seconds ? Date.now() + Number(input.seconds) * 1000 : Number(input.due);
     return json(response, 200, input.remove ? { removed: store.removeAlarm(input.id) } : store.schedule(input.kind, input.label, due));
   }
+  // The launcher heard the wake word (WakeWord.java) and sent the 2 s around it: the home server's Whisper checks the
+  // word is really in it, and the page stops listening if not (random wakes from a phone's videos, Dec 2026). Only
+  // with a home server (on the network, not metered); without one, or when the check fails or is slow, the wake counts.
+  if (action === 'POST /api/wake-check') {
+    const config = store.config;
+    if (!homeOn(config)) return json(response, 200, { checked: false });
+    try {
+      const said = await transcribe(withHome(config, { stt: true }), string(input.clip, 200_000), AbortSignal.timeout(3000));
+      return json(response, 200, { checked: true, heard: wakeHeard(said) });
+    } catch (error) { return json(response, 200, { checked: false, problem: message(error) }); }
+  }
   const session = sessionFrom(url);
   const emit = (type, data) => send(session, type, data);
-  if (action === 'POST /api/turn') { void turn(session, input); return json(response, 202, {}); }
+  if (action === 'POST /api/turn') { turnsRunning++; void turn(session, input).finally(() => { turnsRunning--; }); return json(response, 202, {}); }
   if (action === 'POST /api/interrupt') {
     session.turn?.abort(); session.realtime?.interrupt(Number(input.playedMs) || 0); session.camera?.abort();
     return json(response, 200, {});
@@ -636,7 +782,7 @@ async function api(request, response, url) {
   }
   if (action === 'POST /api/mic-mode') {
     if (!session.mic || session.mic.id !== input.id) throw new Error('No matching microphone request is open.');
-    session.mic.answer(input.error ? { error: string(input.error, 200) } : { on: input.on === true, ...(input.on ? { note: 'It starts once you finish speaking. On the PC, pick CABLE Output as the microphone. Tapping the screen ends it.' } : {}) });
+    session.mic.answer(input.error ? { error: string(input.error, 200) } : { on: input.on === true, ...(input.on ? { note: 'It starts once you finish speaking. On the PC, pick "Spot Mic" as the microphone. Tapping the screen ends it.' } : {}) });
     return json(response, 200, {});
   }
   if (action === 'POST /api/tool') {
@@ -686,8 +832,10 @@ const timers = setInterval(() => {
   for (const alarm of store.takeDue(Date.now())) for (const s of sessions.values()) send(s, 'alarm', { alarm });
 }, 500);
 const keepAlive = setInterval(() => { for (const s of sessions.values()) send(s, 'heartbeat'); }, 17000);
+const warmer = setInterval(() => { void warmHome().catch(() => {}); }, 60_000);
 server.listen(port, bindHost, () => {
   void internet.start();
+  setTimeout(() => { void warmHome().catch(() => {}); }, 3000);
   console.log(`jaxels running at http://localhost:${port}\nData directory: ${directory}\nPress Ctrl+C to stop.`);
   if (!lan) return;
   const addresses = Object.values(networkInterfaces()).flat().filter((item) => item?.family === 'IPv4' && !item.internal).map((item) => item.address);
@@ -696,7 +844,7 @@ server.listen(port, bindHost, () => {
 });
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Stop the old simulator or set JAXELS_PORT.` : error.message); process.exit(1); });
 for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => {
-  clearInterval(timers); clearInterval(keepAlive);
+  clearInterval(timers); clearInterval(keepAlive); clearInterval(warmer);
   for (const session of sessions.values()) { clean(session); session.response.end(); }
   server.close(() => { store.close(); process.exit(0); });
   setTimeout(() => process.exit(0), 1500).unref();

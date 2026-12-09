@@ -141,6 +141,12 @@ call on the CPU and starts first when Proxmox starts. At the end it says whether
 in the machine's memory. If they do not, lower another one's memory (its Resources page). `setup-proxmox.sh` sets the
 same limits on a new container.
 
+If it still happens (it did again on 6 December 2026, with the container at 12 GB), paste `fix-thrash.sh` too, after
+starting the container again. It gives each service its own memory cap (Ollama 7 GB, Whisper 2 GB, SearXNG and music
+1 GB each), so a service that grows past its cap is restarted on its own instead of the whole container grinding. It
+also turns off the container's swap, makes the host slower to swap, and writes a memory snapshot every minute to
+`/var/log/jaxels-memory.log`, which shows what grew the next time. Its first lines say how to undo it.
+
 ## If jaxels stops hearing you
 
 If the Spot listens but never answers, while the home server's voice, chat, search and music work, Whisper (in

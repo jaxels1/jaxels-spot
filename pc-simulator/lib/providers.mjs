@@ -113,6 +113,9 @@ async function compatible(p, history, system, tools, emit, signal) {
     // A cap on one reply: a small model can run on without end (a tool call it writes is not shown while it writes,
     // so that looked like 90 s of nothing). 600 tokens is a long story; a normal answer is 20 to 60.
     ...(local ? { options: { num_predict: 600 } } : {}),
+    // Ollama lets a model go after 5 idle minutes by default; the next question then waited for it to load and read its
+    // whole prompt again (56 s measured on the home server, Dec 8 2026, against 2 s with it kept).
+    ...(local ? { keep_alive: -1 } : {}),
     ...(tools.length ? { tools: openTools(tools) } : {}),
   }, bearer(p.key), signal);
   let text = '', usage;

@@ -152,6 +152,18 @@ export function confirmation(calls, results, now = new Date()) {
     const said = spokenExpression(result.expression);
     return `${said ? `${said[0].toUpperCase()}${said.slice(1)} is` : "That's"} ${spoken(result.result)}.`;
   }
+  // A recipe's steps shown (show_steps): its first step is said at once.
+  const shown = calls.filter((call) => call.name === 'show_steps');
+  if (shown.length === 1 && calls.every((call) => call === shown[0] || FACE.has(call.name))) return results[calls.indexOf(shown[0])]?.result?.say || null;
+  // The volume set, or "Shut down?" asked (lib/device.mjs): said at once too.
+  const own = calls.filter((call) => call.name === 'set_volume' || call.name === 'power');
+  if (own.length === 1 && calls.every((call) => own.includes(call) || FACE.has(call.name))) {
+    const result = results[calls.indexOf(own[0])]?.result || {};
+    if (Number.isFinite(result.volume)) return `Volume ${result.volume}.`;
+    if (result.asked === 'off') return 'Shut down? Say yes to turn me off.';
+    if (result.asked === 'restart') return 'Restart? Say yes to restart me.';
+    return null;
+  }
   if (!calls.some((call) => ACTIONS.has(call.name)) || !calls.every((call) => ACTIONS.has(call.name) || FACE.has(call.name))) return null;
   const lines = [];
   for (const [index, call] of calls.entries()) {
@@ -179,6 +191,12 @@ const PAUSE = /^(?:pause|pause (?:the |this |my )?(?:music|song|track|it|playbac
 const STOP = /^(?:stop|stop (?:the |this |my )?(?:music|song|track|playing|playback|it)|turn (?:off|the music off)|turn off (?:the |this )?(?:music|song)|music off|quiet|be quiet|silence|enough)$/;
 const NEXT = /^(?:skip|next|skip (?:this|it|the song|this song|this track|the track|this one|ahead)|next (?:song|track|one)|play (?:the )?next (?:song|track|one)|(?:i )?don't like this(?: song| one)?)$/;
 const BACK = /^(?:previous|go back|back|previous (?:song|track|one)|last (?:song|track)|play (?:the )?(?:previous|last) (?:song|track|one)(?: again)?|replay|restart (?:the |this )?(?:song|track)|start (?:the |this )?(?:song|track) (?:again|over))$/;
+// "Repeat the song": the song playing starts again each time it ends, until "stop repeating", another song or "stop".
+const SONG = "(?:the |this |that )?(?:song|track|one|music)";
+const REPEAT_ON = new RegExp(`^(?:repeat|loop|repeat (?:it|this|that)|(?:repeat|loop) ${SONG}|(?:put|play|keep|set) (?:it|this|that|${SONG}) on (?:repeat|loop|a loop)|(?:turn on|switch on) (?:the )?repeat|repeat on|play (?:it|this|that|${SONG}) (?:again and again|over and over(?: again)?|on repeat))$`);
+const REPEAT_OFF = new RegExp(`^(?:stop (?:repeating|looping)(?: (?:it|this|that|${SONG}))?|(?:don't|do not) (?:repeat|loop)(?: (?:it|this|that|${SONG}))?(?: anymore)?|repeat off|loop off|turn (?:the )?repeat off|turn off (?:the )?repeat|(?:no|no more) (?:repeat|repeating)|(?:take it|take this|turn it) off repeat)$`);
+const REPEAT_SONG = new RegExp(`^(?:repeat|loop) ${SONG}$`);
+const ON_REPEAT = / on (?:repeat|loop|a loop)$/;
 const LYRICS = /^(?:(?:show|open|display|put up|turn on)(?: me)?(?: the)? lyrics|lyrics|what are the (?:lyrics|words))$/;
 const COVER = /^(?:(?:hide|close|turn off)(?: the)? lyrics|(?:show|go back to)(?: me)? the (?:cover|album art|album cover|player))$/;
 const WHAT = /^(?:what(?:'s| is) (?:this|that|playing|this song|the song|that song|this track|this music)|what(?:'s| is) playing(?: right)?(?: now)?|what song (?:is (?:this|that|playing)|was that)|who (?:is this|sings this|is singing|is playing|is this by|made this)|what am i listening to|name (?:this|that) (?:song|track)|what(?:'s| is) the name of (?:this|that) song)$/;
@@ -222,6 +240,8 @@ export function musicCommand(text, music, askedSong = false) {
     return { music: 'none', reply: `This is ${title}${artist ? ` by ${artist}` : ''}.` };
   }
   if (loaded) {
+    if (REPEAT_OFF.test(said)) return { music: 'repeat-off', reply: 'Okay, no more repeating.' };
+    if (REPEAT_ON.test(said)) return { music: 'repeat', reply: `Repeating ${music.track.title || 'this song'}.` };
     if (PAUSE.test(said)) return { music: 'pause' };
     if (STOP.test(said)) return { music: 'stop' };
     if (NEXT.test(said)) return { music: 'next' };
@@ -230,12 +250,14 @@ export function musicCommand(text, music, askedSong = false) {
     if (LYRICS.test(said)) return { music: 'lyrics' };
     if (COVER.test(said)) return { music: 'cover' };
   }
+  if (!loaded && REPEAT_SONG.test(said)) return { music: 'none', reply: 'Nothing is playing right now.' };
   const play = PLAY.exec(said.replace(MISHEARD_PLAY, 'play '));
   if (play && CHOOSE.test(play[1])) return null;
   if (play && !NOT_MUSIC.test(said)) {
-    const query = musicQuery(play[1]);
+    // "Play Riptide on repeat": that song, repeating.
+    const repeat = ON_REPEAT.test(play[1]), query = musicQuery(play[1].replace(ON_REPEAT, ''));
     if (!query) return { music: 'ask', reply: 'Which song?' };
-    if (query.length <= 120) return { music: 'play', query };
+    if (query.length <= 120) return { music: 'play', query, ...(repeat ? { repeat } : {}) };
   }
   // The answer to "Which song?": a short reply is the song's name.
   if (askedSong && said && said.split(' ').length <= 10 && !NOT_MUSIC.test(said) && !NOT_A_SONG.test(said)) {

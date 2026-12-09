@@ -5,7 +5,7 @@
 // it goes only to public internet addresses on the web's ports (80, 443), never to this computer or its networks.
 // It also carries jaxels' microphone mode ("hey computer, turn on microphone mode"): the Spot sends what its microphone
 // hears here, and mic-sink.ps1 plays it into VB-Audio Virtual Cable's "CABLE Input" (Windows), so programs on this
-// computer can use "CABLE Output" as their microphone. Nothing is kept.
+// computer can use "CABLE Output" (renamed "Spot Mic") as their microphone. Nothing is kept.
 // Usage: node relay.mjs [--port 3128] [--no-adb] [--mic-device "CABLE Input"]
 // Stop with Ctrl+C (the USB link is taken down too).
 import http from 'node:http';

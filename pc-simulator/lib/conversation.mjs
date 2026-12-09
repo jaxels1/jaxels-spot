@@ -30,7 +30,8 @@ export function textOnly(history) {
 }
 
 const DONE = { play: 'the music started', pause: 'the music was paused', stop: 'the music was stopped', next: 'it skipped to the next song',
-  previous: 'it went back a song', resume: 'the music went on playing', lyrics: 'the lyrics were shown', cover: 'the cover was shown' };
+  previous: 'it went back a song', resume: 'the music went on playing', lyrics: 'the lyrics were shown', cover: 'the cover was shown',
+  repeat: 'the song was put on repeat', 'repeat-off': 'repeating was turned off' };
 
 /** A quick request jaxels handled without the model (lib/quick.mjs), as a note the model reads with the conversation,
  * so "what did I just ask" and "and another one" still make sense. A note, not a reply of its own: a "Timer set"

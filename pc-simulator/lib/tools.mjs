@@ -54,6 +54,9 @@ export const toolList = [
   // in this text was copied word for word ("calm piano"), so there is none; vague picks are handled in lib/music.mjs.
   tool('play_music', 'Play music now, from YouTube Music: the best match for query, then songs like it. query is what to search: a song title with its artist, an artist, an album, or a genre. Asked to recommend, choose or play your favorite: pick one real song you like and pass its title and artist. Asked for a mood or an activity: pass a genre that fits, with the mood. It returns what is playing; then say a few words at most. Never say music is playing unless this returned it.', { query: str }, ['query']),
   tool('microphone_mode', 'Turn microphone mode on or off: your microphone becomes a microphone of the PC you are plugged into by USB, until it is turned off or the screen is tapped. Use only when asked. on is true to turn it on, false to turn it off.', { on: bool }, ['on']),
+  tool('show_steps', 'Show a recipe or a how-to on your screen, one step at a time: the user says next to go on, and you say each step for them. Use it whenever the answer is steps to follow, such as a recipe. title is a few words; steps are short instructions in order, without numbers.', { title: str, steps: { type: 'array', items: str } }, ['steps']),
+  tool('set_volume', 'Change your own speaker volume, when asked. level is 0 to 10 ("volume 6" is 6; 0 is silent, 10 the loudest), or change is up or down by one step.', { level: num, change: oneOf(['up', 'down']) }),
+  tool('power', 'Turn yourself off or restart, when asked to. This only asks the user to confirm: their yes does it, so say nothing more after it. action is off or restart.', { action: oneOf(['off', 'restart']) }, ['action']),
   tool('home_assistant', 'Call a Home Assistant service that has been enabled in settings.', { service: str, entity_id: str }, ['service', 'entity_id']),
   tool('run_webhook', 'Run an explicitly configured HTTP or MQTT webhook by name.', { id: str, message: str }, ['id']),
   tool('capture_vision', 'Ask the user to capture one camera frame. Use only when the user asks you to look.', { question: str }, ['question']),
@@ -126,6 +129,16 @@ export function localPerformancePrompt() {
     + `Feelings: ${moodNames.join(', ')}. Beats: nod, shake, tilt, laugh, wink, ponder, eager, widen, squint. `
     + 'Use at most one or two cues, never explain them, never put them in tool arguments.';
 }
+// What jaxels may show on its round screen while it talks (public/screen.mjs). Only when it helps, at most once.
+// Measured on the home model (granite4:tiny-h, Dec 7 2026): with rules alone it never showed anything unasked-for
+// (8 of 8), but missed "the three primary colors" and "what does a capybara look like", answered a how-to in one
+// sentence, and gave a picture a whole sentence as its name and no words. Examples it can copy fixed that.
+export const screenPrompt = 'You have a round screen. Show something on it only when it helps someone glancing from across the room, at most once per answer, never for chat, jokes or plain facts. '
+  + 'Whenever you name three or more things, write [[list]] right before the first: "The primary colors are [[list]] red, yellow and blue." '
+  + 'When asked to show something or what something looks like, write [[picture: its name]] with two or three words, then still describe it: "[[picture: koala]] A koala is a grey, fluffy marsupial." '
+  + 'Before a number that is the answer, [[number]]: "Everest is [[number]] 8,849 metres tall." '
+  + 'When you ask which of two or three things they mean, [[choose: first | second]]. '
+  + 'When asked how to make, cook or do something, always call show_steps with the steps.';
 export const localSearchPrompt = 'Use web_search only for things that change (news, prices, scores, schedules, recent events) or when asked to look something up; answer everything else from your own knowledge. Keep personal information out of search queries. If the results do not answer the question, say in one sentence that you could not find it.';
 
 export function animationPrompt(config) {
@@ -148,6 +161,21 @@ export function performancePrompt() {
     + `Feeling cues: ${moodNames.join(', ')}. They default to a natural 70% strength; give an intensity such as [[sad 0.4]] for a lighter touch or [[excited 1]] for a big moment. `
     + 'Beat cues: ponder (thinking eyes that hunt for an answer), eager (an enthusiastic nod), nod, shake, tilt, laugh, droop, widen, raise (an eyebrow flash), squint, wink, roll eyes, look left, look right, look up, look down, look away. '
     + 'Never cue every sentence. Cues are never spoken or shown; never explain them, and never put them inside tool arguments.';
+}
+
+// The home model, on a fresh conversation, sometimes calls a tool the question has nothing to do with (measured
+// Dec 7 2026: "Show me a red panda" -> play_music "red panda song", "How are you today?" -> world_time, "How tall is
+// Everest?" -> calculate "8849"). These tools run only when the question has a word for them; otherwise the call is
+// turned down and the model answers in words. Only tools it was seen doing this with: set_volume and power are asked
+// for in too many ways ("make your voice a touch more audible"), and power asks before it does anything.
+const TOOL_WORDS = {
+  play_music: /\b(play|playing|music|songs?|listen|tunes?|tracks?|album|playlist|artist|band|put on|sing|dance|radio|beats|jam|jazz|rock|pop|hip hop|rap|classical|lo-?fi|country|metal|edm|blues|soundtrack|something to (?:relax|study|work|chill|sleep|focus|run|work out) to)\b/i,
+  world_time: /\b(time|clock|hours?|o'clock|timezone|time zone|am|pm|midnight|noon)\b/i,
+  calculate: /\d|\b(plus|minus|times|divided|percent|square|root|sum|multiply|add|subtract|calculate|math|half|third|quarter|dozen)\b/i,
+};
+export function toolFits(name, question) {
+  const words = TOOL_WORDS[name];
+  return !words || words.test(String(question || ''));
 }
 
 // Slow tools get a spoken "uhm, let me check" first. If the model calls one without a word, the server says one for it.
@@ -181,8 +209,12 @@ export function weatherMorph(result) {
 
 // Automatic: the home server's search when there is one (about a second, nothing metered), else Gemini's Google
 // Search with a key, else DuckDuckGo's instant answers.
+// On Local (homeServer.use 'local') it is the home server's or none: the user chose home-only, so a failed home search is
+// said as such and never becomes a Google search (whose quota error the user heard instead, Dec 6 2026).
+const localOnly = (config) => config.homeServer?.use === 'local' && Boolean(config.homeServer?.url);
 function searchService(config, home = true) {
   if (config.search.service !== 'auto') return config.search.service;
+  if (localOnly(config)) return 'searxng';
   if (home && homeSearchOn(config)) return 'searxng';
   return config.providers.gemini.key ? 'gemini' : 'duckduckgo';
 }
@@ -192,7 +224,7 @@ async function search(config, service, query, signal) {
   if (service === 'searxng') {
     try { return { ...(await homeSearch(config, query, signal)), tip: 'Say what matters in one or two short sentences.' }; }
     catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || localOnly(config)) throw new Error(signal?.aborted ? error.message : 'The home server search is not answering.');
       return search(config, searchService(config, false), query, signal); // the cloud's search instead
     }
   }
@@ -302,8 +334,9 @@ async function webhook(config, input, signal) {
 }
 
 /** playMusic(query, signal) plays music on the page (server.mjs) and says what is playing: { playing } or { error }.
- * micMode(on, signal) asks the page that is talking to turn microphone mode on or off: { on } or { error }. */
-export function createExecutor(store, emit, requestVision, signal, playMusic = null, micMode = null) {
+ * micMode(on, signal) asks the page that is talking to turn microphone mode on or off: { on } or { error }.
+ * device has volume({ level, change }) and power(action) for the Spot itself (server.mjs). */
+export function createExecutor(store, emit, requestVision, signal, playMusic = null, micMode = null, device = null) {
   return async (name, input, actionSignal = signal) => {
     try {
       if (actionSignal?.aborted) return { error: 'Turn cancelled.' };
@@ -368,6 +401,9 @@ export function createExecutor(store, emit, requestVision, signal, playMusic = n
         if (!micMode) return { error: 'Microphone mode cannot be changed here.' };
         return await micMode(input.on !== false, actionSignal);
       }
+      if (name === 'show_steps') return device?.steps ? device.steps(input) : { error: 'Steps cannot be shown here.' };
+      if (name === 'set_volume') return device ? device.volume(input) : { error: 'The volume cannot be changed here.' };
+      if (name === 'power') return device ? device.power(input.action) : { error: 'jaxels cannot turn off from here.' };
       if (name === 'cancel_alarm') { const removed = store.removeAlarm(input.id); if (removed) emit('alarms_changed', {}); return { removed }; }
       if (['set_timer', 'set_alarm', 'set_reminder'].includes(name)) {
         // An alarm's date wins over seconds: the home model sometimes sends both, the seconds worked out wrong.
