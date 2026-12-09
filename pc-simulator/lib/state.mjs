@@ -36,6 +36,11 @@ export const defaults = {
   calendars: { links: [] },
   // The look (public/look.mjs): the eyes' colour theme and the screens' font.
   look: { theme: 'ice', font: 'sans-serif' },
+  // Calls (lib/sip.mjs): a SIP account (optional), contacts ("help" ones get the help call), calls from other jaxels on
+  // the Wi-Fi, and Drop In for jaxels with the same household key.
+  // Home Assistant dashboards by name (lib/dashboard.mjs): [{ name, path }]; the first is "my dashboard".
+  dashboards: [],
+  calls: { on: false, sip: { server: '', user: '', key: '' }, contacts: [], fromDevices: true, dropIn: false, household: { key: '' } },
   // jaxels' short built-in sounds (public/sound-packs.mjs).
   soundPack: 'jaxels',
   // How loud the voice is next to music and sounds, in percent (20–100).
@@ -171,6 +176,12 @@ export function openStore(directory) {
       if (next.photos.immich.url && !/^https?:\/\/[^\s/]+/i.test(next.photos.immich.url)) throw new Error('Enter Immich as an address like http://192.168.1.20:2283.');
       if (next.photos.immich.album && !/^[a-f0-9-]{36}$/i.test(next.photos.immich.album)) throw new Error("The album id is the long code at the end of the album's address in Immich.");
       next.voiceLevel = Math.round(Math.min(100, Math.max(20, Number(next.voiceLevel) || 100)));
+      next.dashboards = (Array.isArray(next.dashboards) ? next.dashboards : []).slice(0, 8).map((d) => ({ name: String(d?.name || '').trim().slice(0, 40), path: String(d?.path || '').trim().replace(/^\/+/, '').slice(0, 120) }))
+        .filter((d) => d.name && /^[\w./?=&-]+$/.test(d.path));
+      next.calls.contacts = (Array.isArray(next.calls.contacts) ? next.calls.contacts : []).slice(0, 20).map((c) => ({
+        name: String(c?.name || '').trim().slice(0, 40), to: String(c?.to || '').trim().slice(0, 120), help: c?.help === true })).filter((c) => c.name && c.to);
+      for (const c of next.calls.contacts) if (!/^(?:sip:[^\s@]+@[\w.-]+(?::\d+)?|\+?[\d\s-]{3,20}|[\w.-]{1,40})$/i.test(c.to)) throw new Error(`"${c.to}" is not a phone number or a SIP address (sip:name@server).`);
+      if (next.calls.sip.server && !/^[\w.-]+(?::\d{1,5})?$/.test(String(next.calls.sip.server).trim())) throw new Error('Enter the phone system as a name or address, like pbx.local or 192.168.1.5:5060.');
       if (!Object.hasOwn(SOUND_PACKS, next.soundPack)) next.soundPack = config.soundPack || 'jaxels';
       if (!Object.hasOwn(THEMES, next.look.theme)) next.look.theme = config.look?.theme || 'ice';
       if (!Object.hasOwn(FONTS, next.look.font)) next.look.font = config.look?.font || 'sans-serif';

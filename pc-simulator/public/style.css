@@ -609,3 +609,21 @@ html:not(.spot) .video-screen { inset: 9px; }
 .video-info.on { opacity: 1; }
 .video-title { font-size: 21px; font-weight: 600; max-width: 300px; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .video-time { font-size: 16px; opacity: .8; font-variant-numeric: tabular-nums; margin-top: 4px; }
+
+/* Calls (call.mjs): over everything but the menus, inside the round screen. */
+.call-screen { position: absolute; inset: 0; border-radius: 50%; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  background: radial-gradient(circle at 50% 38%, #12303a 0%, #070f13 72%); color: #e8f9ff; opacity: 0; transition: opacity .4s ease; font-family: var(--screen-font, system-ui), sans-serif; }
+html:not(.spot) .call-screen { inset: 9px; }
+.call-screen.on { opacity: 1; }
+.call-who { font-size: 34px; font-weight: 600; max-width: 330px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-state { font-size: 19px; color: #9cc7d4; font-variant-numeric: tabular-nums; min-height: 24px; }
+.call-buttons { display: flex; gap: 22px; margin-top: 26px; }
+.call-buttons button { min-width: 118px; height: 60px; border: 0; border-radius: 30px; font: 600 21px var(--screen-font, system-ui), sans-serif; color: #fff; background: #26414b; }
+.call-buttons .call-answer { background: #1f9d55; }
+.call-buttons .call-end { background: #c8423b; }
+
+/* A Home Assistant dashboard (lib/dashboard.mjs) over the eyes, with a close button at the top. */
+.dashboard { position: absolute; inset: 0; z-index: 5; background: #111; border-radius: 50%; overflow: hidden; }
+html:not(.spot) .dashboard { inset: 9px; }
+.dashboard iframe { position: absolute; inset: 36px 0 0; width: 100%; height: calc(100% - 36px); border: 0; background: #111; }
+.dashboard button { position: absolute; top: 4px; left: 50%; transform: translateX(-50%); width: 46px; height: 30px; border: 0; border-radius: 15px; background: #26414b; color: #fff; font-size: 22px; line-height: 1; }

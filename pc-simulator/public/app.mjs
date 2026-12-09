@@ -19,6 +19,7 @@ import { createRinger } from './ring.mjs';
 import { localize, tr } from './i18n.mjs';
 import { createPhotoFrame } from './photos.mjs';
 import { createVideoScreen } from './video.mjs';
+import { createCallScreen } from './call.mjs';
 import { FONTS, THEMES } from './look.mjs';
 import { createSleepSounds } from './sleep-sounds.mjs';
 
@@ -146,7 +147,7 @@ function updateFace(force = false) {
   if (mode !== baseMode && (mode === 'muted' || mode === 'night')) { lease.clear(); shown = null; }
   const label = (mode === 'browsing' && searches.values().next().value === 'Google Search' ? 'Searching Google' : mode === 'speaking' && textActing && !played ? 'Replying' : labels[mode]) + (mode === 'idle' && offline ? ' · Offline wake enabled' : '');
   // The photo frame (photos.mjs): idle long enough with it on, or asked for, and nothing else on the screen.
-  const quiet = mode === 'idle' && !glance?.kind && !playerView?.visible && !videoScreen?.showing && !lease.busy;
+  const quiet = mode === 'idle' && !glance?.kind && !playerView?.visible && !videoScreen?.showing && !callScreen?.showing && ($('dashboard')?.hidden ?? true) && !lease.busy;
   if (quiet && (photosAsked || (photosOn() && performance.now() - lastInteraction > state.settings.photos.after * 60_000))) void photoFrame?.show();
   else if (photoFrame?.showing && !quiet) { photosAsked = false; photoFrame.hide(); }
   const faceState = $('face-state');
@@ -175,21 +176,25 @@ function updateFace(force = false) {
 // On the Spot, the launcher listens for the wake phrase (WakeWord: openWakeWord, on the Spot itself, nothing sent anywhere)
 // whenever jaxels can be woken: not while it records, speaks or rings an alarm, and never while muted, so only one of
 // them holds the microphone and jaxels never wakes itself. An empty phrase in the settings turns it off.
-let monitoring = false, wakeDetect = true;
+let monitoring = false, wakeDetect = true, inCall = false;
 // The baby monitor (server.mjs /api/monitor): while a paired phone listens, the launcher hands over what the wake
 // word's microphone hears and this page sends it on; a mark on the screen shows someone is listening.
 function monitorListeners(count) {
   const on = count > 0 && spot && !remote;
   $('monitor-mark').hidden = !(count > 0) || remote;
   if (on === monitoring) return;
-  monitoring = on; native('monitor', on); log(on ? 'Baby monitor: a phone is listening' : 'Baby monitor: no one is listening'); syncWake();
+  monitoring = on; native('monitor', monitoring || inCall); log(on ? 'Baby monitor: a phone is listening' : 'Baby monitor: no one is listening'); syncWake();
 }
 function syncWake() {
   if (!spot || remote) return;
   const phrase = String(state.settings?.wakePhrase || '').trim();
   // The baby monitor also needs the wake word's microphone while a phone listens, with detection off if the word is off.
-  const want = (phrase || monitoring) && online && !muted && !micState && !capture && !handsFree && !played && !audio.pending && !alarmOn() ? phrase || 'monitor' : '';
-  if (Boolean(phrase) !== wakeDetect) { wakeDetect = Boolean(phrase); native('wakeDetect', wakeDetect); }
+  // In a call the microphone stays on while the other side talks (their voice plays through the page), with the wake
+  // word not listened for: "computer" said in a call is part of the call.
+  const want = inCall && !muted ? 'monitor'
+    : (phrase || monitoring) && online && !muted && !micState && !capture && !handsFree && !played && !audio.pending && !alarmOn() ? phrase || 'monitor' : '';
+  const detect = Boolean(phrase) && !inCall;
+  if (detect !== wakeDetect) { wakeDetect = detect; native('wakeDetect', wakeDetect); }
   // While music plays, its singing can sound like the wake word: the launcher then needs to be surer (WakeWord.strict).
   const strict = Boolean(music?.track && music.element && !music.element.paused);
   if (strict !== wakeStrict) { wakeStrict = strict; native('wakeStrict', strict); }
@@ -869,6 +874,14 @@ function receive(event) {
     case 'spotify': if (!remote) music.spotify(data); break;
     case 'airplay': if (!remote) music.airplay(data); break;
     case 'ring': ringer?.stop(data.stop || 'stopped'); break;
+    case 'call': if (!remote) callScreen?.show(data); break;
+    case 'dashboard':
+      if (remote || !$('dashboard')) break;
+      if (data.show) { $('dashboard-frame').src = data.url; $('dashboard').hidden = false; photoFrame?.hide(); }
+      else { $('dashboard').hidden = true; $('dashboard-frame').src = 'about:blank'; }
+      updateFace(true);
+      break;
+    case 'call-sound': if (!remote && data.pcm) audio.sendPcm(data.pcm, 16000); break;
     case 'video':
       if (remote || !videoScreen) break;
       if (data.action === 'play') { music.command({ action: 'stop' }); photoFrame?.hide(); glance?.close?.(); void videoScreen.play(data).then(() => updateFace(true)); }
@@ -1261,7 +1274,7 @@ onSpot('mic', ({ state: phase, reason }) => {
   const why = phase === 'failed' ? MIC_TROUBLE[reason] || 'Microphone mode stopped.' : reason === 'relay-lost' ? 'The PC stopped taking the microphone.' : '';
   if (why) { note(why, phase === 'failed'); micScreen?.flash(why); } else micScreen?.hide();
 });
-onSpot('monitor-sound', ({ pcm }) => { if (monitoring && !muted && pcm) void api('monitor/sound', { pcm }).catch(() => {}); });
+onSpot('monitor-sound', ({ pcm }) => { if ((monitoring || inCall) && !muted && pcm) void api('monitor/sound', { pcm }).catch(() => {}); });
 onSpot('resume', () => { wake(); updateFace(true); bedtime?.touched(); });
 onSpot('bedtime', ({ fallback }) => { if (fallback) bedtime?.fellBack(); });
 
@@ -1275,6 +1288,18 @@ function applyLook() {
 if (!remote) document.addEventListener('pointerdown', (event) => {
   if (event.target.closest?.('button') && !event.target.closest('#settings, .settings, dialog')) void audio.notes('button').catch(() => {});
 }, true);
+// Calls (public/call.mjs, lib/sip.mjs): while talking, the wake word's microphone feeds the call (as for the monitor).
+function callMic(on) {
+  if (on === inCall) return;
+  inCall = on;
+  if (spot) { native('monitor', monitoring || inCall); syncWake(); }
+}
+const callScreen = !remote && $('call-screen') ? createCallScreen({ element: $('call-screen'), log, setMic: callMic,
+  post: (path, input) => api(path, input).catch((error) => log(`Call · ${error.message}`)),
+  ring: (dropIn) => void audio.chime().catch(() => {}),
+  onChange: (on) => { if (on) { videoScreen?.close('a call'); photoFrame?.hide(); music.command({ action: 'pause' }); } updateFace(true); } }) : null;
+// A Home Assistant dashboard (lib/dashboard.mjs): the × closes it.
+$('dashboard-close')?.addEventListener('pointerdown', (event) => { event.stopPropagation(); $('dashboard').hidden = true; $('dashboard-frame').src = 'about:blank'; updateFace(true); });
 // Video cast to the Spot (public/video.mjs, lib/dlna.mjs).
 const videoScreen = !remote && $('video-screen') ? createVideoScreen({ element: $('video-screen'), log, volume: () => audio.volume,
   report: (state) => void api('music/state', state).catch(() => {}), onEnd: () => updateFace(true) }) : null;

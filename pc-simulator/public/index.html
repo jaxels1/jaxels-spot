@@ -78,6 +78,8 @@
         <!-- The photo frame (photos.mjs): photos with the time, when idle. -->
         <div id="photo-frame" class="photo-frame" aria-hidden="true" hidden></div>
         <div id="video-screen" class="video-screen" hidden></div>
+        <div id="call-screen" class="call-screen" hidden></div>
+        <div id="dashboard" class="dashboard" hidden><iframe id="dashboard-frame" title="Home Assistant" src="about:blank"></iframe><button id="dashboard-close" type="button" aria-label="Close the dashboard">×</button></div>
         <div id="bedtime-cover" class="bedtime-cover" aria-hidden="true"></div>
         <div id="sunrise" class="sunrise" aria-hidden="true" hidden></div>
         <div id="ring" class="ring" role="alertdialog" aria-label="Alarm" hidden><p class="ring-time"></p><p class="ring-label"></p><div class="ring-buttons"><button type="button" class="ring-snooze">Snooze</button><button type="button" class="ring-stop">Stop</button></div></div>
@@ -233,6 +235,23 @@
             <p id="weather-result" class="span-2 field-note" role="status"></p>
           </form>
         </section>
+        <section class="setting" aria-labelledby="calls-title">
+          <h3 id="calls-title">Calls</h3>
+          <form id="calls-form" class="form-grid">
+            <label class="check span-2"><input id="calls-on" type="checkbox"> Calls on: “call mom”, “call the kitchen”, “answer”, “hang up”, “call for help”</label>
+            <label>Phone system (optional: FreePBX, Asterisk, a SIP provider)<input id="sip-server" placeholder="pbx.local or 192.168.1.5:5060" spellcheck="false" maxlength="120"></label>
+            <label>Its user (extension)<input id="sip-user" autocomplete="off" spellcheck="false" maxlength="60"></label>
+            <label>Its password<input id="sip-key" type="password" autocomplete="new-password" maxlength="120"></label>
+            <p id="sip-status" class="field-note" role="status"></p>
+            <label class="span-2">Contacts, one a line: a name, “=”, then a number or a SIP address; add “, help” for the help call<textarea id="call-contacts" rows="4" spellcheck="false" placeholder="Mom = sip:mom@pbx.local&#10;Dad = +44 20 7946 0000, help"></textarea></label>
+            <label class="check"><input id="calls-devices" type="checkbox"> Other jaxels on the Wi-Fi can call this one</label>
+            <label class="check"><input id="calls-dropin" type="checkbox"> Drop In: jaxels with the same household key connect without a tap</label>
+            <label class="span-2">Household key (the same on each of your jaxels; Drop In needs it)<input id="household-key" type="password" autocomplete="new-password" maxlength="120"></label>
+            <p id="calls-devices-found" class="span-2 field-note"></p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button><button id="calls-find" type="button" class="text-button">Find jaxels on the Wi-Fi</button></div>
+            <p id="calls-result" class="span-2 field-note" role="status"></p>
+          </form>
+        </section>
         <section class="setting" aria-labelledby="look-title">
           <h3 id="look-title">Look</h3>
           <form id="look-form" class="form-grid">
@@ -310,6 +329,14 @@
             <p class="span-2 field-note">In Home Assistant: your profile, Security, Long-lived access tokens, Create token. Then say things like “turn off the kitchen lights”, “is the garage open?” or “show the front door camera”.</p>
             <div class="actions span-2"><button class="primary" type="submit">Save and test</button><button id="home-clear" type="button" class="secondary">Remove</button></div>
             <p id="home-result" class="span-2 field-note" role="status"></p>
+          </form>
+          <!-- Home Assistant dashboards on the round screen (lib/dashboard.mjs). -->
+          <form id="dashboards-form" class="form-grid">
+            <h4 class="span-2">Dashboards on the screen</h4>
+            <label class="span-2">Dashboards by name, one a line: a name, “=”, then the part of its address after your Home Assistant's<textarea id="dashboard-list" rows="3" spellcheck="false" placeholder="Kitchen = dashboard-kitchen/0&#10;Energy = energy"></textarea></label>
+            <p class="span-2 field-note">Say “show my dashboard” for the first one (or Home Assistant's own overview when the list is empty), “show the kitchen dashboard” for another, and “close the dashboard” or tap × to go back to the eyes. It signs in with the token above.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="dashboards-result" class="span-2 field-note" role="status"></p>
           </form>
           <!-- jaxels as a device in Home Assistant (lib/ha-mqtt.mjs). -->
           <form id="mqtt-form" class="form-grid">

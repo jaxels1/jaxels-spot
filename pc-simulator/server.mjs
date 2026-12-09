@@ -31,6 +31,8 @@ import { sleepCommand, sleepReply, sleepTimerCommand, sleepTimerReply } from './
 import { alarmDone, morningBriefing } from './lib/morning.mjs';
 import { WAKE_WORDS, stripWake, wakeHeardFor } from './lib/wake-words.mjs';
 import { THEMES, lookCommand } from './public/look.mjs';
+import { callCommand, createSip } from './lib/sip.mjs';
+import { createDashboardProxy, dashboardCommand } from './lib/dashboard.mjs';
 import { createPhotoStore, framePhotos, immichPhoto, photosCommand } from './lib/photos.mjs';
 import { applyTodo, homeTodo, homeTodoApply, homeTodoItems, tickTodo, todoCommand } from './lib/todo.mjs';
 import { listReply, routineCommand, sayStep, taughtReply, withRoutine } from './lib/routines.mjs';
@@ -211,6 +213,42 @@ const dlna = createDlna({ dataDir: directory, port, name: () => store.config.spo
 dlna.start();
 // AirPlay (lib/airplay.mjs): the Spot as a speaker for iPhones, iPads and Macs, found through Bonjour (lib/mdns.mjs) on the
 // Wi-Fi. Its sound goes to the page's music player as /api/music/audio/!<n>.
+// Calls (lib/sip.mjs): the Spot as a SIP phone, and calls between jaxels on the Wi-Fi (found over SSDP, lib/dlna.mjs).
+let jaxelsFound = { at: 0, list: [] };
+async function otherJaxels() {
+  if (Date.now() - jaxelsFound.at < 60_000) return jaxelsFound.list;
+  const { createSocket } = await import('node:dgram');
+  const socket = createSocket({ type: 'udp4', reuseAddr: true }), seen = new Map();
+  await new Promise((resolve) => {
+    socket.on('message', (message, from) => { const text = String(message); if (/^SERVER:.*jaxels\//im.test(text) && from.address !== lanAddress()) seen.set(from.address, /^LOCATION: *(\S+)/im.exec(text)?.[1]); });
+    socket.on('error', resolve);
+    socket.bind(0, () => {
+      const search = ['M-SEARCH * HTTP/1.1', 'HOST: 239.255.255.250:1900', 'MAN: "ssdp:discover"', 'MX: 1', 'ST: urn:schemas-upnp-org:device:MediaRenderer:1', '', ''].join('\r\n');
+      socket.send(search, 1900, '239.255.255.250'); setTimeout(() => socket.send(search, 1900, '239.255.255.250'), 300);
+      setTimeout(resolve, 1600);
+    });
+  });
+  try { socket.close(); } catch {}
+  const list = [];
+  for (const [address, location] of seen) {
+    const xml = location ? await (await fetch(location, { signal: AbortSignal.timeout(2000) })).text().catch(() => '') : '';
+    list.push({ name: /<friendlyName>([^<]+)</.exec(xml)?.[1] || address, address });
+  }
+  jaxelsFound = { at: Date.now(), list };
+  return list;
+}
+const sip = createSip({ port: Number(process.env.JAXELS_SIP_PORT) || 5060, config: () => store.config.calls, address: lanAddress,
+  name: () => store.config.spotify?.name || 'Jaxels', devices: otherJaxels, log: (text) => toPages('log', { text }),
+  onEvent: (type, data) => toPages(type === 'sound' ? 'call-sound' : 'call', data) });
+if ((lan || process.env.JAXELS_SIP_PORT) && process.env.JAXELS_PREFLIGHT !== '1') sip.start().catch((error) => toPages('log', { text: `Calls · ${error.message}` }));
+// Home Assistant dashboards on the screen (lib/dashboard.mjs), passed through on 127.0.0.1 only.
+const dashboards = createDashboardProxy({ port: Number(process.env.JAXELS_DASH_PORT) || 8124, home: () => store.config.home, log: (text) => toPages('log', { text }) });
+if (process.env.JAXELS_PREFLIGHT !== '1') dashboards.start();
+const dashboardPath = (name) => {
+  const list = store.config.dashboards || [], word = String(name || '').toLowerCase();
+  const found = word ? list.find((d) => d.name.toLowerCase() === word) : list[0];
+  return (found?.path || (word ? word.replace(/\s+/g, '-') : 'lovelace/0')).replace(/^\/+/, '');
+};
 const bonjour = lan && !process.env.JAXELS_NO_MDNS ? createMdns({ address: lanAddress, log: (text) => toPages('log', { text }) }) : null;
 airplay = createAirplay({ dataDir: directory, config: () => store.config, host: lan ? '0.0.0.0' : '127.0.0.1', port: Number(process.env.JAXELS_AIRPLAY_PORT) || 5000,
   mdns: bonjour, toPages, log: (text) => toPages('log', { text }),
@@ -276,7 +314,8 @@ const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=
 const headers = {
   'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY', 'Permissions-Policy': 'camera=(self), microphone=(self), speaker-selection=(self)',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+  // Frames: only this page's own, and the Home Assistant dashboard passed through on loopback (lib/dashboard.mjs).
+  'Content-Security-Policy': `default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob: data:; frame-src 'self' http://localhost:${Number(process.env.JAXELS_DASH_PORT) || 8124}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`,
 };
 const json = (response, status, value) => { response.writeHead(status, { ...headers, 'Content-Type': 'application/json' }); response.end(JSON.stringify(value)); };
 const message = (error) => {
@@ -698,6 +737,22 @@ async function turn(session, input) {
       toPages('settings', { look: settings.look });
       quick.reply = quick.look.theme === 'ice' ? '[[joy]] Back to my own blue.' : `[[joy]] ${THEMES[quick.look.theme].name} it is.`;
     }
+    if (quick.dash) {
+      if (quick.dash.show && !dashboards.ready()) quick.reply = '[[sad]] Connect Home Assistant in Settings first, with a token.';
+      else { toPages('dashboard', quick.dash.show ? { show: true, url: `http://localhost:${dashboards.port}/${dashboardPath(quick.dash.name)}` } : { show: false }); quick.reply = ''; }
+    }
+    if (quick.calling) {
+      const asked = quick.calling;
+      if (asked.action === 'answer') quick.reply = sip.answer() ? '' : 'Nothing is ringing.';
+      else if (asked.action === 'hangup') quick.reply = (await sip.hangUp()) ? '' : 'There is no call.';
+      else if (asked.action === 'mute' || asked.action === 'unmute') quick.reply = sip.mute(asked.action === 'mute') ? (asked.action === 'mute' ? 'Muted. They can\'t hear you.' : 'They can hear you again.') : 'There is no call.';
+      else {
+        const started = asked.action === 'help' ? sip.help() : sip.dial(asked.who, { dropIn: asked.dropIn === true });
+        // Calling takes as long as it rings: the reply comes at once, the call screen shows the rest.
+        const first = await Promise.race([started, new Promise((resolve) => setTimeout(() => resolve(null), 400))]);
+        quick.reply = first?.error ? `[[sad]] ${first.error}` : asked.action === 'help' ? 'Calling for help.' : `${asked.dropIn ? 'Dropping in on' : 'Calling'} ${asked.who}.`;
+      }
+    }
     if (quick.photos) {
       const count = quick.photos.show ? (await framePhotos(photoStore, config, signal)).length : 0;
       if (!quick.photos.show) { emit('photos', { show: false }); quick.reply = '[[nod]] Okay.'; }
@@ -796,8 +851,10 @@ async function turn(session, input) {
       // Lists by voice (lib/todo.mjs): "add milk to the shopping list", "what's on my to-do list".
       const todo = todoCommand(command);
       const photos = photosCommand(plain(command));
+      const calling = store.config.calls?.on ? callCommand(plain(command)) : null;
+      const dash = dashboardCommand(plain(command));
       const look = lookCommand(plain(command));
-      quick = (alarmStopped && { morning: 'alarm' }) || (routine && { routine }) || (todo && { todo }) || (photos && { photos }) || (look && { look }) || (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || sleepTimerCommand(command) || quickCommand(command, store.alarms()) || sleepCommand(command, sleepUntil > Date.now() && !playingNow()?.playing) || musicCommand(command, playingNow(), askedSong);
+      quick = (alarmStopped && { morning: 'alarm' }) || (routine && { routine }) || (todo && { todo }) || (photos && { photos }) || (look && { look }) || (calling && { calling }) || (dash && { dash }) || (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || sleepTimerCommand(command) || quickCommand(command, store.alarms()) || sleepCommand(command, sleepUntil > Date.now() && !playingNow()?.playing) || musicCommand(command, playingNow(), askedSong);
       // "Snooze" just after an alarm rang (the wake word stopped it): it rings again in 9 minutes, or as many as said.
       const snoozeFor = !quick && lastRang && Date.now() - lastRang.at < 20 * 60_000 ? readSnooze(plain(command)) : 0;
       if (snoozeFor) quick = { snooze: { label: lastRang.label, minutes: snoozeFor } };
@@ -1014,6 +1071,8 @@ async function api(request, response, url) {
   if (action === 'POST /api/monitor/sound') {
     if (!loopback(request.socket.remoteAddress)) return json(response, 403, { error: 'Only the Spot sends its sound.' });
     const pcm = Buffer.from(string((await body(request)).pcm, 20_000), 'base64');
+    // In a call the microphone goes to it (lib/sip.mjs), monitor or not.
+    if (sip.micPcm(pcm) && !monitorListeners.size) return json(response, 200, { listeners: 0, call: true });
     if (store.config.monitor?.on) for (const listener of monitorListeners) if (!listener.destroyed && listener.writableLength < 256_000) listener.write(pcm);
     return json(response, 200, { listeners: monitorListeners.size });
   }
@@ -1059,7 +1118,7 @@ async function api(request, response, url) {
     const input = action === 'POST /api/setup' ? setupPatch(store.config, asked) : asked;
     const settings = store.save(input);
     if (JSON.stringify(store.config.internet) !== before) void internet.changed();
-    spotify.apply(); airplay.apply(); haMqtt.apply();
+    spotify.apply(); airplay.apply(); haMqtt.apply(); sip.apply();
     toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey, bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity, language: settings.language, wakeWords: settings.wakeWords, photos: store.publicConfig().photos, look: settings.look, soundPack: settings.soundPack, voiceLevel: settings.voiceLevel });
     // Baby monitor turned off: whoever listens is let go.
     if (!settings.monitor?.on && monitorListeners.size) { for (const listener of monitorListeners) listener.end(); monitorListeners.clear(); toPages('monitor', { listeners: 0 }); }
@@ -1111,6 +1170,20 @@ async function api(request, response, url) {
   if (request.method === 'GET' && font) {
     try { const body = readFileSync(`/product/fonts/${font[1]}`); response.writeHead(200, { ...headers, 'content-type': 'font/ttf', 'cache-control': 'max-age=604800' }); return response.end(body); }
     catch { return json(response, 404, { error: 'This font is not on this device.' }); }
+  }
+  // Calls (lib/sip.mjs): the state, and answer, hang up, mute or call from the screen or the phone.
+  if (action === 'GET /api/calls') return json(response, 200, sip.state());
+  if (action === 'GET /api/dashboard') return json(response, 200, { ready: dashboards.ready(), url: `http://localhost:${dashboards.port}/${dashboardPath(url.searchParams.get('name'))}` });
+  if (action === 'POST /api/calls') {
+    const input = await body(request), what = string(input.action, 12);
+    if (what === 'answer') return json(response, 200, { ok: sip.answer() });
+    if (what === 'hangup') return json(response, 200, { ok: await sip.hangUp() });
+    if (what === 'mute') return json(response, 200, { ok: sip.mute(input.on === true) });
+    if (!store.config.calls?.on) return json(response, 400, { error: 'Turn calls on in Settings first.' });
+    if (what === 'help') return json(response, 200, await Promise.race([sip.help(), new Promise((r) => setTimeout(() => r({ started: true }), 400))]));
+    if (what === 'call') return json(response, 200, await Promise.race([sip.dial(string(input.who, 120), { dropIn: input.dropIn === true }), new Promise((r) => setTimeout(() => r({ started: true }), 400))]));
+    if (what === 'devices') return json(response, 200, { devices: await otherJaxels() });
+    return json(response, 400, { error: 'Unknown call action.' });
   }
   // The photo frame (lib/photos.mjs): the list, one photo, a photo from the phone, and removing them.
   if (action === 'GET /api/photos') return json(response, 200, { photos: await framePhotos(photoStore, store.config, AbortSignal.timeout(12_000)), kept: photoStore.list().length });
@@ -1334,7 +1407,7 @@ server.listen(port, bindHost, () => {
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Stop the old simulator or set JAXELS_PORT.` : error.message); process.exit(1); });
 for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => {
   clearInterval(timers); clearInterval(keepAlive); clearInterval(warmer);
-  spotify.stop(); dlna.stop(); airplay.stop(); haMqtt.stop();
+  spotify.stop(); dlna.stop(); airplay.stop(); haMqtt.stop(); sip.stop(); dashboards.stop();
   for (const session of sessions.values()) { clean(session); session.response.end(); }
   server.close(() => { store.close(); process.exit(0); });
   setTimeout(() => process.exit(0), 1500).unref();

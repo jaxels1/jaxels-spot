@@ -705,7 +705,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     if (!w) return;
     $('weather-place').value = w.place || ''; choose('weather-units', w.units || 'auto');
     $('calendar-links').value = (state.settings.calendars?.links || []).join(String.fromCharCode(10));
-    void showPhotos(); showLook();
+    void showPhotos(); showLook(); void showCalls(); showDashboards();
   }
   form('weather-form', async () => {
     await save({ weather: { place: value('weather-place'), units: chosen('weather-units') || 'auto' }, calendars: { links: $('calendar-links').value.split(/\s+/).filter(Boolean) } });
@@ -714,6 +714,33 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     note(w.place ? `Weather for ${w.place}.` : "Weather for Home Assistant's home location.", false, 'weather-result');
   }, 'weather-result');
 
+  // Calls (lib/sip.mjs).
+  async function showCalls() {
+    const c = state.settings?.calls;
+    if (!c) return;
+    $('calls-on').checked = c.on; $('sip-server').value = c.sip?.server || ''; $('sip-user').value = c.sip?.user || '';
+    $('sip-key').placeholder = c.sip?.hasKey ? 'Saved; type to replace' : ''; $('household-key').placeholder = c.household?.hasKey ? 'Saved; type to replace' : '';
+    $('call-contacts').value = (c.contacts || []).map((x) => `${x.name} = ${x.to}${x.help ? ', help' : ''}`).join(String.fromCharCode(10));
+    $('calls-devices').checked = c.fromDevices !== false; $('calls-dropin').checked = c.dropIn === true;
+    try { const s = await api('calls'); $('sip-status').textContent = !c.sip?.server ? 'No phone system: calls go to other jaxels on the Wi-Fi.' : s.signedIn ? `Signed in to ${s.server}.` : `Not signed in${s.error ? `: ${s.error}` : ''}.`; } catch {}
+  }
+  form('calls-form', async () => {
+    const contacts = $('call-contacts').value.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean).map((line) => {
+      const [name, rest = ''] = line.split('='), help = /,\s*help\s*$/i.test(rest);
+      return { name: name.trim(), to: rest.replace(/,\s*help\s*$/i, '').trim(), help };
+    });
+    const sipKey = $('sip-key').value, householdKey = $('household-key').value;
+    await save({ calls: { on: $('calls-on').checked, sip: { server: value('sip-server'), user: value('sip-user'), ...(sipKey ? { key: sipKey } : {}) }, contacts,
+      fromDevices: $('calls-devices').checked, dropIn: $('calls-dropin').checked, ...(householdKey ? { household: { key: householdKey } } : {}) } });
+    $('sip-key').value = ''; $('household-key').value = '';
+    setTimeout(() => void showCalls(), 1500);
+    note(state.settings.calls.on ? `Calls on, ${state.settings.calls.contacts.length} contact${state.settings.calls.contacts.length === 1 ? '' : 's'}.` : 'Calls are off.', false, 'calls-result');
+  }, 'calls-result');
+  $('calls-find').addEventListener('click', async () => {
+    $('calls-devices-found').textContent = 'Looking…';
+    try { const { devices, error } = await api('calls', { action: 'devices' }); $('calls-devices-found').textContent = error || (devices.length ? `Found: ${devices.map((d) => d.name).join(', ')}. Say “call” and the name.` : 'No other jaxels answered.'); }
+    catch (error) { $('calls-devices-found').textContent = error.message; }
+  });
   // The look (public/look.mjs).
   function showLook() {
     const look = state.settings?.look;
@@ -815,6 +842,16 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
       .filter(([, n]) => n).map(([what, n]) => `${n} ${n === 1 ? what.replace(/es$|s$/, '') : what}`);
     return `Connected to ${t.name}${t.version ? ` (Home Assistant ${t.version})` : ''}: ${parts.length ? parts.join(', ') : `${t.entities} entities`}.`;
   };
+  // Dashboards on the round screen (lib/dashboard.mjs).
+  function showDashboards() { $('dashboard-list').value = (state.settings?.dashboards || []).map((d) => `${d.name} = ${d.path}`).join(String.fromCharCode(10)); }
+  form('dashboards-form', async () => {
+    const dashboards = $('dashboard-list').value.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean)
+      .map((line) => { const [name, path = ''] = line.split('='); return { name: name.trim(), path: path.trim() }; });
+    await save({ dashboards });
+    showDashboards();
+    const kept = state.settings.dashboards.length;
+    note(kept === dashboards.length ? `${kept} dashboard${kept === 1 ? '' : 's'} saved.` : `${kept} of ${dashboards.length} saved; a line needs a name, “=” and an address part like energy or dashboard-kitchen/0.`, kept !== dashboards.length, 'dashboards-result');
+  }, 'dashboards-result');
   form('home-form', async () => {
     const key = value('home-key');
     await save({ home: { url: value('home-url'), ...(key ? { key } : {}) } });

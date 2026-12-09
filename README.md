@@ -27,7 +27,8 @@ buttons and updates itself from this repository's releases.
 - **Look:** 14 eye colours ("make your eyes purple") and 13 fonts for the clock and screens, all built into the Spot.
 - **Sounds:** 7 sound packs for the wake, volume, listening-ended, button and microphone sounds, your own sound for each kind, and a voice loudness of its own.
 - **Music and video:** YouTube Music (home server), internet radio and podcasts by voice. Spotify Connect, AirPlay, DLNA and casting from Home Assistant. Videos cast to the Spot play on its round screen.
-- **Home Assistant:** the Spot shows up by itself over MQTT, with 14 entities (volume, night screen, announce, next alarm, now playing, firmware updates…). Assist and cameras work too.
+- **Home Assistant:** the Spot shows up by itself over MQTT, with 14 entities (volume, night screen, announce, next alarm, now playing, firmware updates…). Assist and cameras work too. Say "show my dashboard" to see a Home Assistant dashboard on the round screen, already signed in.
+- **Calls:** a phone through your phone system or a SIP provider ("call mom", "answer", "hang up"), calls between Spots on the same Wi-Fi, Drop In between Spots that share a household key, and "call for help", which rings your help contacts one after another. Off until you turn it on in Settings.
 - **Languages:** it hears you and answers in your language, and the screens are translated into 12 languages.
 - **Updates:** signed releases install themselves from GitHub or from Home Assistant's update card. Each one is tested on the Spot before it installs, waits while something plays, and if it doesn't start properly afterwards, the Spot goes back to the version it had.
 
@@ -36,9 +37,9 @@ buttons and updates itself from this repository's releases.
 - Translated settings page
 - Echo cancellation, so it hears you over its own music
 - Acting as a Bluetooth speaker
-- Calls (SIP) and an intercom between devices
 - "Stop" with no wake word while something rings or plays
-- Deeper Home Assistant support (replies on other speakers, dashboards)
+- Deeper Home Assistant support (replies on other speakers, photos from Home Assistant media)
+- Snapcast and AirPlay 2 groups
 - v1.0.0: the first stable release
 
 ## Layout
