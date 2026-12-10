@@ -282,7 +282,7 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
         case MSG.PingRequest: client.send(MSG.PingResponse); break;
         case MSG.DeviceInfoRequest:
           client.send(MSG.DeviceInfoResponse, encode([[2, 'string', c.name], [3, 'string', c.mac], [4, 'string', '2025.12.0'], [5, 'string', c.built || ''],
-            [6, 'string', 'Echo Spot (jaxels)'], [8, 'string', 'jaxels.spot'], [9, 'string', c.version || ''], [12, 'string', 'jaxels'],
+            [6, 'string', 'Echo Spot (Axel)'], [8, 'string', 'jaxels.spot'], [9, 'string', c.version || ''], [12, 'string', 'Axel'],
             [13, 'string', c.friendlyName || c.name], [16, 'string', c.area || ''], [14, 'uint', 1], [17, 'uint', VOICE.VOICE_ASSISTANT | VOICE.API_AUDIO | VOICE.TIMERS | VOICE.ANNOUNCE],
             [19, 'bool', Boolean(key)]]));
           break;

@@ -5,7 +5,7 @@
 
 /** hue: degrees; sat: saturation multiplier; light: added lightness. ice is jaxels' own cyan (no change). */
 export const THEMES = {
-  ice: { name: 'Ice (jaxels blue)', tint: null },
+  ice: { name: 'Ice (Axel blue)', tint: null },
   ocean: { name: 'Ocean', tint: { hue: 218, sat: 1, light: -.02 } },
   teal: { name: 'Teal', tint: { hue: 176, sat: 1, light: -.04 } },
   mint: { name: 'Mint', tint: { hue: 152, sat: .9, light: 0 } },

@@ -222,10 +222,10 @@ function syncWake() {
 // starts once jaxels has finished its answer, pauses the music, and keeps the wake word off: the microphone is the PC's.
 // A tap ends it; the mute button mutes it; the relay stopping or the cable coming out ends it in the launcher.
 const MIC_TROUBLE = {
-  'no-relay': 'Start the jaxels relay on the PC, with the Spot plugged in by USB.',
+  'no-relay': 'Start the Axel relay on the PC, with the Spot plugged in by USB.',
   'no-cable': 'The PC needs VB-Audio Virtual Cable for microphone mode.',
   'not-windows': 'Microphone mode needs a Windows PC.',
-  'no-permission': 'jaxels may not use the microphone.',
+  'no-permission': 'Axel may not use the microphone.',
   mic: 'The microphone stopped.',
   'relay-lost': 'The PC stopped taking the microphone.',
 };
@@ -233,7 +233,7 @@ function askedMicMode({ id, on }) {
   const answer = (result) => { void api('mic-mode', { id, ...result }).catch(() => {}); };
   if (!on) { answer({ on: false }); endMic(); return; }
   if (remote || typeof window.JaxelsSpot?.micMode !== 'function') {
-    answer({ error: spot && !remote ? 'This jaxels app is too old for microphone mode: update it.' : 'Microphone mode works only on the Spot itself, plugged into the PC by USB.' });
+    answer({ error: spot && !remote ? 'This Axel app is too old for microphone mode: update it.' : 'Microphone mode works only on the Spot itself, plugged into the PC by USB.' });
     return;
   }
   answer({ on: true });
@@ -475,7 +475,7 @@ function onMic(bytes) {
 function bubble(side, initial = '') {
   $('welcome').hidden = true;
   const block = document.createElement('div'), name = document.createElement('small'), text = document.createElement('span');
-  block.className = `bubble ${side}`; name.textContent = side === 'user' ? 'You' : 'jaxels'; text.textContent = initial;
+  block.className = `bubble ${side}`; name.textContent = side === 'user' ? 'You' : 'Axel'; text.textContent = initial;
   block.append(name, text); $('conversation').append(block);
   while ($('conversation').children.length > 42) $('conversation').children[1].remove();
   scrollTalk(); return text;
@@ -701,7 +701,7 @@ function powerWhenQuiet(action) {
   const go = () => {
     if ((played || audio.pending) && performance.now() < until) { setTimeout(go, 200); return; }
     if (typeof window.JaxelsSpot?.power === 'function') native('power', action);
-    else note(action === 'off' ? 'On the Spot, jaxels would shut down now.' : 'On the Spot, jaxels would restart now.');
+    else note(action === 'off' ? 'On the Spot, Axel would shut down now.' : 'On the Spot, Axel would restart now.');
   };
   setTimeout(go, 300);
 }
@@ -713,7 +713,7 @@ function answerSpot({ id, kind, ssid, password }) {
   const [method, ...args] = calls[kind] || [];
   let result = null, error = '';
   if (!method) error = 'Unknown request.';
-  else if (typeof window.JaxelsSpot?.[method] !== 'function') error = 'This jaxels app on the Spot is too old for the Wi-Fi list: update it.';
+  else if (typeof window.JaxelsSpot?.[method] !== 'function') error = 'This Axel app on the Spot is too old for the Wi-Fi list: update it.';
   else {
     try { result = JSON.parse(native(method, ...args) || '{}'); error = result.error || ''; }
     catch (problem) { error = problem.message; }
@@ -963,7 +963,7 @@ function setupPrompt() {
     try { const fresh = await api('state'); state.setup = fresh.setup; state.settings = fresh.settings; } catch {}
     if (!state.setup?.needed) return;
     if (['idle', 'night'].includes(baseMode) && !quickOpen && !(music?.track && music.element && !music.element.paused)) {
-      note('Scan the code with your phone to set jaxels up.');
+      note('Scan the code with your phone to set Axel up.');
       void showBrowserPanel();
     }
     setupPrompt();

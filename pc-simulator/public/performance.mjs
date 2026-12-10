@@ -78,7 +78,7 @@ const EXPRESSIVE = new Set(['laugh', 'droop', 'widen', 'tilt', 'eager', 'ponder'
 // greeting, a nod for thanks, a soft droop for bad news, a little hop for good news, a tilt for a question.
 // Most messages get none, so the reaction means something when it comes. Its own name at the start ("jaxels, ...")
 // gets the greeting's flash too: you called?
-const GREETING = /^(?:hey|hi|hello|hiya|howdy|yo|heya|sup|good (?:morning|afternoon|evening)|morning|jaxels)\b/;
+const GREETING = /^(?:hey|hi|hello|hiya|howdy|yo|heya|sup|good (?:morning|afternoon|evening)|morning|jaxels|axel)\b/;
 const THANKS = /\b(?:thanks|thank you|thank u|thx|ty|cheers|appreciate it)\b/;
 const LOW = new Set(['sad', 'tired', 'exhausted', 'sick', 'ill', 'stressed', 'upset', 'lonely', 'depressed', 'anxious', 'worried', 'hurt',
   'crying', 'awful', 'terrible', 'horrible', 'miserable', 'scared', 'died', 'lost', 'broke', 'failed', 'rough']);

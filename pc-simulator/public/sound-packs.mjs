@@ -7,7 +7,7 @@
 // The jaxels pack is the sounds jaxels always had (its wake chime and volume boop live in audio.mjs), with nothing on
 // "done". Your own sounds (Settings) still play instead of any pack's.
 export const SOUND_PACKS = {
-  jaxels: { name: 'jaxels', mute: [[523, 0, .1, 'sine', .16]], unmute: [[784, 0, .1, 'sine', .16]] },
+  jaxels: { name: 'Axel', mute: [[523, 0, .1, 'sine', .16]], unmute: [[784, 0, .1, 'sine', .16]] },
   soft: { name: 'Soft', button: [[880, 0, .05, 'triangle', .14]], wake: [[523, 0, .22, 'triangle', .3], [784, .11, .26, 'triangle', .3]], volume: [[659, 0, .16, 'triangle', .28]],
     done: [[784, 0, .18, 'triangle', .22], [523, .1, .24, 'triangle', .22]], mute: [[440, 0, .14, 'triangle', .24]], unmute: [[660, 0, .14, 'triangle', .24]] },
   bells: { name: 'Bells', button: [[2093, 0, .18, 'bell', .08]], wake: [[1047, 0, .7, 'bell', .2], [1568, .12, .8, 'bell', .2]], volume: [[1319, 0, .45, 'bell', .18]],

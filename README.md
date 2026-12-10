@@ -1,7 +1,9 @@
-# jaxels for the Echo Spot
+<p align="center"><img src="branding/axel-logo.png" alt="Axel" width="560"></p>
 
-jaxels is a voice companion with expressive eyes. This repository holds the Echo Spot (1st gen, "rook") version: a
-launcher for LineageOS 18.1 that runs the jaxels brain on the Spot itself, shows the eyes fullscreen, owns the hardware
+# Axel for the Echo Spot
+
+Axel is a voice companion with expressive eyes (formerly jaxels; file names and links still say jaxels). This repository holds the Echo Spot (1st gen, "rook") version: a
+launcher for LineageOS 18.1 that runs the Axel brain on the Spot itself, shows the eyes fullscreen, owns the hardware
 buttons and updates itself from this repository's releases.
 
 - **Install:** [jaxels-spot/INSTALL.md](jaxels-spot/INSTALL.md)
@@ -9,6 +11,16 @@ buttons and updates itself from this repository's releases.
   zip, the uninstall zip and the third-party notices.
 
 **Status: beta.** Every release before v1.0.0 is a beta. The current one is v0.5.4 (beta).
+
+## In use
+
+The Spot's round screen, from the simulator (the same page the Spot runs), and the settings on a phone.
+
+<table>
+<tr><td align="center"><img src="docs/screens/idle.png" width="200" alt="Resting"><br><sub>Resting</sub></td><td align="center"><img src="docs/screens/happy.png" width="200" alt="Pleased after a thank-you"><br><sub>Pleased after a thank-you</sub></td><td align="center"><img src="docs/screens/weather.png" width="200" alt="Weather: the sky moves, and when rain comes"><br><sub>Weather: the sky moves, and when rain comes</sub></td></tr>
+<tr><td align="center"><img src="docs/screens/alarms.png" width="200" alt="Alarms, changed by touch"><br><sub>Alarms, changed by touch</sub></td><td align="center"><img src="docs/screens/timer.png" width="200" alt="A 10-minute timer"><br><sub>A 10-minute timer</sub></td><td align="center"><img src="docs/screens/night.png" width="200" alt="The night clock"><br><sub>The night clock</sub></td></tr>
+<tr><td align="center"><img src="docs/screens/purple.png" width="200" alt="“Make your eyes purple”"><br><sub>“Make your eyes purple”</sub></td><td align="center" colspan="2"><img src="docs/screens/phone.png" width="230" alt="Settings on a phone"><br><sub>Settings on a phone</sub></td></tr>
+</table>
 
 ## Features
 
@@ -21,7 +33,7 @@ buttons and updates itself from this repository's releases.
 - **Baby monitor:** a paired phone listens to the room live. It is off until you turn it on, and the Spot shows when someone is listening.
 - **Alarms and timers:** ramping alarms, snooze by voice, repeating alarms, your own sounds and a set loudness. Say "skip tomorrow’s alarm" to skip one morning. Say "turn off my alarms" before a trip: they're kept, and "turn my alarms back on" brings them back. Swipe to the alarms screen, or say "show my alarms", to add, change, skip, switch off or delete them by touch.
 - **Night:** a night clock in 4 styles (sleeping eyes, deep red, tonight's moon, hands) with automatic brightness from the light sensor, and a sunrise before an alarm (off, 10, 20 or 30 minutes).
-- **Screens:** swipe for the weather (with official warnings from the US weather service and MeteoAlarm in Europe), a rain map, your calendar by day, week or month (Home Assistant or any iCal link), your to-do and shopping lists, and your home by room. Also a music player with lyrics, and cameras by voice.
+- **Screens:** swipe for the weather, a moving sky for each kind of weather with when rain or snow comes (and official warnings from the US weather service and MeteoAlarm in Europe), a rain map, your calendar by day, week or month (Home Assistant or any iCal link), your to-do and shopping lists, and your home by room. Also a music player with lyrics, and cameras by voice.
 - **Photo frame:** photos from your phone or an Immich album fade behind the time when the Spot sits idle, or when you say "show my photos".
 - **Lists by voice:** "add milk and eggs to the shopping list", "what's on my to-do list". Kept on the Spot, or in Home Assistant's to-do lists.
 - **Look:** 14 eye colours ("make your eyes purple") and 13 fonts for the clock and screens, all built into the Spot.
@@ -45,11 +57,13 @@ buttons and updates itself from this repository's releases.
 
 | Path | What it is |
 | --- | --- |
-| `pc-simulator/` | The jaxels brain (Node.js server, `server.mjs` + `lib/`) and its page (`public/`). Runs on a PC as a simulator and on the Spot as is. |
+| `pc-simulator/` | The Axel brain (Node.js server, `server.mjs` + `lib/`) and its page (`public/`). Runs on a PC as a simulator and on the Spot as is. |
 | `jaxels-spot/launcher/` | The Android launcher (Java, no Gradle): home screen, Node service, buttons, loading lights, updater. |
 | `jaxels-spot/installer/` | The TWRP installer script, the update-survival script and the first-boot `setup.ps1`. |
 | `jaxels-spot/tools/` | Build tools: Node runtime, APK, boot animation, flash zips, installer test. |
 | `jaxels-os-motion-preview.html` | Standalone shell preview; the boot animation is rendered from it. |
+| `branding/` | Axel's logo: the round icon, the wordmark and the logo with both (SVG, and PNG for pages). |
+| `docs/screens/` | The pictures above. |
 
 ## Building a release
 

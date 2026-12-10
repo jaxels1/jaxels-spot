@@ -2,8 +2,9 @@
 // home's devices. Opened by voice ("show the weather") or by swiping sideways on the face; a sideways swipe moves to the
 // next one and past the last back to the face. A tap on anything that is not a tile closes it, and so does a minute
 // with no touch.
-//   weather   the temperature in the middle; the next 12 hours sit around the edge at their own clock positions, a
-//             blue arc under each hour as strong as the chance of rain; the next four days along the bottom
+//   weather   the weather outside as a moving sky (weather-sky.mjs) behind one big temperature, the weather in a word
+//             with today's high and low, and one line on rain or snow in the next 12 hours, with those hours as 12
+//             small lights (a warning, when there is one, takes the line's place)
 //   radar     the last hour of rain over a dark map, looping, home as a dot in the middle
 //   calendar  today and tomorrow, the next thing largest
 //   home      round tiles by area; a tap switches one
@@ -12,48 +13,46 @@
 //             the switch turns it off for a while and back on, × removes it, + adds one (server.mjs /api/glance/alarm)
 
 import { locale } from './i18n.mjs';
+import { startSky } from './weather-sky.mjs';
 export const ORDER = ['weather', 'radar', 'calendar', 'alarms', 'todo', 'home'];
 const IDLE_MS = 60_000, FRAME_MS = 650, SIZE = 480;
 
 const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-/** A small weather picture as SVG markup: clear (sun or moon), partly, cloudy, fog, rain, snow, storm. */
-export function weatherIcon(icon, day = true, size = 64) {
-  const cloud = '<path d="M20 44h26a10 10 0 0 0 0-20 14 14 0 0 0-27-3A11 11 0 0 0 20 44z" fill="#9fb3c2"/>';
-  const sun = '<circle cx="32" cy="30" r="11" fill="#ffc14d"/><g stroke="#ffc14d" stroke-width="3" stroke-linecap="round">' + [0, 45, 90, 135, 180, 225, 270, 315].map((a) => { const r = Math.PI * a / 180; return `<line x1="${(32 + 16 * Math.cos(r)).toFixed(1)}" y1="${(30 + 16 * Math.sin(r)).toFixed(1)}" x2="${(32 + 21 * Math.cos(r)).toFixed(1)}" y2="${(30 + 21 * Math.sin(r)).toFixed(1)}"/>`; }).join('') + '</g>';
-  const moon = '<path d="M38 14a16 16 0 1 0 12 24 13 13 0 0 1-12-24z" fill="#d9d2bd"/>';
-  const parts = {
-    clear: day ? sun : moon,
-    partly: (day ? '<g transform="translate(-8 -6)">' + sun + '</g>' : '<g transform="translate(-6 -6)">' + moon + '</g>') + '<g transform="translate(6 8) scale(.85)">' + cloud + '</g>',
-    cloudy: cloud,
-    fog: '<g stroke="#9fb3c2" stroke-width="4" stroke-linecap="round"><line x1="12" y1="24" x2="52" y2="24"/><line x1="8" y1="34" x2="48" y2="34"/><line x1="16" y1="44" x2="56" y2="44"/></g>',
-    rain: cloud + '<g stroke="#4fa8ff" stroke-width="3" stroke-linecap="round"><line x1="22" y1="50" x2="19" y2="58"/><line x1="32" y1="50" x2="29" y2="58"/><line x1="42" y1="50" x2="39" y2="58"/></g>',
-    snow: cloud + '<g fill="#e8f4ff"><circle cx="22" cy="54" r="2.6"/><circle cx="32" cy="57" r="2.6"/><circle cx="42" cy="54" r="2.6"/></g>',
-    storm: cloud + '<path d="M33 44l-7 10h6l-4 9 11-13h-6l4-6z" fill="#ffd34d"/>',
-  };
-  return `<svg class="g-icon" viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">${parts[icon] || cloud}</svg>`;
+const WET = new Set(['rain', 'snow', 'storm']);
+/** An hour of the place's day (0-23) as the screen's language writes it: "5 PM", "17:00". */
+const hourWords = (hour) => {
+  const at = new Date(2000, 0, 1, hour), twelve = new Intl.DateTimeFormat(locale(), { hour: 'numeric' }).resolvedOptions().hour12;
+  return at.toLocaleTimeString(locale(), twelve ? { hour: 'numeric' } : { hour: '2-digit', minute: '2-digit' });
+};
+/** The one line under the temperature: rain or snow now and until when, or from when, or none in the next 12 hours. */
+export function soonLine(w) {
+  const wet = (h) => h.rain >= 50 || WET.has(h.icon), snowy = (h) => h.icon === 'snow';
+  const hours = w.hours || [];
+  if (w.now.raining || WET.has(w.now.icon)) {
+    const word = w.now.icon === 'snow' ? 'Snow' : 'Rain', dry = hours.findIndex((h, i) => i > 0 && !wet(h));
+    return { kind: word === 'Snow' ? 'snow' : 'rain', text: dry > 0 ? `${word} until ${hourWords(hours[dry].hour)}` : `${word} for the next 12 hours` };
+  }
+  const first = hours.findIndex((h, i) => i > 0 && wet(h));
+  if (first < 0) return { kind: 'dry', text: 'Dry for the next 12 hours' };
+  const word = snowy(hours[first]) ? 'Snow' : 'Rain';
+  return { kind: word === 'Snow' ? 'snow' : 'rain', text: `${word} from ${hourWords(hours[first].hour)}` };
 }
 
-/** The weather screen's markup: hours around the edge at their clock positions. */
+/** The weather screen's markup: the sky (started by startSky once it is in the page), the temperature, the weather in
+ *  a word with today's high and low, and the line on rain with the next 12 hours as lights (the first one is now). */
 export function weatherMarkup(w, unitMark = '°') {
-  const c = SIZE / 2, ring = 205, label = 178;
-  const hours = w.hours.map((hour, i) => {
-    const angle = ((hour.hour % 12) / 12) * 2 * Math.PI - Math.PI / 2;
-    const x = c + label * Math.cos(angle), y = c + label * Math.sin(angle);
-    // The rain arc under this hour: a twelfth of the circle, as strong as the chance of rain.
-    const a0 = angle - Math.PI / 12 + .03, a1 = angle + Math.PI / 12 - .03;
-    const arc = hour.rain >= 10 ? `<path d="M${(c + ring * Math.cos(a0)).toFixed(1)} ${(c + ring * Math.sin(a0)).toFixed(1)}A${ring} ${ring} 0 0 1 ${(c + ring * Math.cos(a1)).toFixed(1)} ${(c + ring * Math.sin(a1)).toFixed(1)}" class="g-rain" opacity="${(.25 + .75 * hour.rain / 100).toFixed(2)}"/>` : '';
-    return `${arc}<g class="g-hour${i === 0 ? ' now' : ''}" transform="translate(${x.toFixed(1)} ${y.toFixed(1)})"><text y="-7">${hour.temp}${unitMark}</text><text y="12" class="g-hour-at">${i === 0 ? 'now' : (hour.hour % 12 || 12)}</text></g>`;
-  }).join('');
-  const days = w.days.slice(1, 5).map((day) => {
-    const name = new Date(`${day.date}T12:00:00`).toLocaleDateString(locale(), { weekday: 'short' });
-    return `<div class="g-day"><span>${esc(name)}</span>${weatherIcon(day.icon, true, 26)}<span>${day.max}°<small> ${day.min}°</small></span></div>`;
-  }).join('');
-  const today = w.days[0];
-  return `<svg class="g-ring" viewBox="0 0 ${SIZE} ${SIZE}" aria-hidden="true"><circle cx="${c}" cy="${c}" r="${ring}" class="g-ring-track"/>${hours}</svg>`
-    + `<div class="g-weather-mid">${weatherIcon(w.now.icon, w.now.day, 78)}<div class="g-temp">${w.now.temp}°</div>`
-    + `<div class="g-words">${esc(w.now.words)}${today ? ` · H ${today.max}° L ${today.min}°` : ''}</div><div class="g-place">${esc(w.place)}</div>${(w.alerts?.length ? `<div class="g-alert ${esc(w.alerts[0].level)}" translate="no">⚠ ${esc(w.alerts[0].event)}${w.alerts[0].until ? ` · ${esc(new Date(w.alerts[0].until).toLocaleString(locale(), { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}` : ''}</div>` : '')}</div>`
-    + `<div class="g-days">${days}</div>`;
+  const today = w.days?.[0], soon = soonLine(w), words = String(w.now.words || '');
+  const strength = /heavy/i.test(words) ? 'heavy' : /drizzle/i.test(words) ? 'light' : 'normal';
+  const lights = (w.hours || []).map((h, i) => `<i class="${i === 0 ? 'now' : h.rain >= 50 || WET.has(h.icon) ? (h.icon === 'snow' ? 'snow' : 'wet') : ''}"></i>`).join('');
+  const alert = w.alerts?.[0];
+  const bottom = alert
+    ? `<div class="g-alert ${esc(alert.level)}" translate="no">⚠ ${esc(alert.event)}${alert.until ? ` · ${esc(new Date(alert.until).toLocaleString(locale(), { weekday: 'short', hour: 'numeric', minute: '2-digit' }))}` : ''}</div>`
+    : `<div class="g-soon-words ${soon.kind}">${esc(soon.text)}</div>`;
+  return `<canvas class="g-sky" width="${SIZE}" height="${SIZE}" aria-hidden="true" data-sky="${esc(w.now.icon)}" data-day="${w.now.day === false ? 0 : 1}" data-strength="${strength}" data-wind="${Number(w.now.wind) || 0}"></canvas>`
+    + `<div class="g-weather-mid"><div class="g-temp">${esc(w.now.temp)}${unitMark}</div><div class="g-word">${esc(words)}</div>`
+    + (today ? `<div class="g-hl">${esc(today.max)}° / ${esc(today.min)}°</div>` : '') + '</div>'
+    + `<div class="g-soon">${bottom}<div class="g-lights">${lights}</div></div>`;
 }
 
 /** Tile numbers for a place at a zoom (Web Mercator, as map tiles are cut), with the place's pixel inside its tile. */
@@ -176,10 +175,11 @@ export function homeMarkup(h) {
 }
 
 export function createGlance({ element, fetchJson, post, onChange = () => {}, log = () => {} }) {
-  let kind = '', idle = 0, loop = 0, opened = 0;
+  let kind = '', idle = 0, loop = 0, opened = 0, sky = null;
+  const stopSky = () => { sky?.stop(); sky = null; };
   const close = () => {
     if (!kind) return;
-    kind = ''; clearTimeout(idle); clearInterval(loop);
+    kind = ''; clearTimeout(idle); clearInterval(loop); stopSky();
     element.hidden = true; element.replaceChildren(); onChange(false);
   };
   const touch = () => { clearTimeout(idle); idle = setTimeout(close, IDLE_MS); };
@@ -237,7 +237,7 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
     if (!ORDER.includes(which)) return;
     if (which === 'todo') list = options.list ?? list;
     if (which === 'calendar') view = options.view || (kind === 'calendar' ? view : 'day');
-    clearInterval(loop);
+    clearInterval(loop); stopSky();
     kind = which; opened = performance.now(); touch(); onChange(true);
     element.hidden = false; element.dataset.kind = which;
     element.innerHTML = '<div class="g-loading">…</div>';
@@ -246,7 +246,7 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
     try { data = await fetchJson(which === 'todo' && list ? `glance/todo?list=${encodeURIComponent(list)}` : which === 'calendar' && view !== 'day' ? `glance/calendar?view=${view}` : `glance/${which}`); } catch (error) { data = { error: error.message }; }
     if (kind !== asked) return;
     if (data.error) { element.innerHTML = `<div class="g-title">${esc({ weather: 'Weather', radar: 'Rain map', calendar: 'Calendar', home: 'Home', todo: 'Lists', alarms: 'Alarms' }[which])}</div><div class="g-empty">${esc(data.error)}</div>`; return; }
-    if (which === 'weather') element.innerHTML = weatherMarkup(data);
+    if (which === 'weather') { element.innerHTML = weatherMarkup(data); sky = startSky(element.querySelector('.g-sky')); }
     else if (which === 'radar') radar(data);
     else if (which === 'calendar') element.innerHTML = calendarMarkup(data);
     else if (which === 'todo') { list = data.list; element.innerHTML = todoMarkup(data); }

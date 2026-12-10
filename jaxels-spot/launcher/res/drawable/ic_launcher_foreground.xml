@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- jaxels' two resting eyes, inside the adaptive icon's safe zone. -->
+<!-- Axel's a (the wordmark's own letter: x-height 150, stroke 30), cyan as the screen makes it, in the safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#53DCFF"
-        android:pathData="M43,40a6,6 0 0 1 6,6v16a6,6 0 0 1 -6,6a6,6 0 0 1 -6,-6v-16a6,6 0 0 1 6,-6z" />
-    <path android:fillColor="#53DCFF"
-        android:pathData="M65,40a6,6 0 0 1 6,6v16a6,6 0 0 1 -6,6a6,6 0 0 1 -6,-6v-16a6,6 0 0 1 6,-6z" />
+    <group android:scaleX="0.3467" android:scaleY="0.3467" android:translateX="33.200" android:translateY="-24.000">
+        <path android:fillColor="#3FD2CC" android:fillType="evenOdd" android:pathData="M34,190H86A34,34 0 0 1 120,224V266A34,34 0 0 1 86,300H34A34,34 0 0 1 0,266V224A34,34 0 0 1 34,190ZM34,220H86A4,4 0 0 1 90,224V266A4,4 0 0 1 86,270H34A4,4 0 0 1 30,266V224A4,4 0 0 1 34,220Z" />
+        <path android:fillColor="#3FD2CC" android:pathData="M98,150H112A8,8 0 0 1 120,158V292A8,8 0 0 1 112,300H98A8,8 0 0 1 90,292V158A8,8 0 0 1 98,150Z" />
+        <path android:fillColor="#3FD2CC" android:pathData="M20,150H106A14,14 0 0 1 120,164V166A14,14 0 0 1 106,180H20A14,14 0 0 1 6,166V164A14,14 0 0 1 20,150Z" />
+    </group>
 </vector>

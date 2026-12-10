@@ -59,8 +59,8 @@ export function createDlna({ dataDir, port, name, play, control, now, volume, lo
   // ---- the description and services ---------------------------------------------------------------------------------
   const description = () => `<?xml version="1.0"?>
 <root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><device>
-<deviceType>${DEVICE}</deviceType><friendlyName>${escapeXml(name())}</friendlyName><manufacturer>jaxels</manufacturer>
-<modelName>jaxels Spot</modelName><modelDescription>A voice assistant that plays what you cast</modelDescription><UDN>${udn}</UDN>
+<deviceType>${DEVICE}</deviceType><friendlyName>${escapeXml(name())}</friendlyName><manufacturer>Axel</manufacturer>
+<modelName>Axel Spot</modelName><modelDescription>A voice assistant that plays what you cast</modelDescription><UDN>${udn}</UDN>
 <serviceList>${Object.entries(SERVICES).map(([key, s]) => `<service><serviceType>${s.type}</serviceType><serviceId>${s.id}</serviceId>`
     + `<SCPDURL>/dlna/${key}.xml</SCPDURL><controlURL>/dlna/${key}/control</controlURL><eventSubURL>/dlna/${key}/event</eventSubURL></service>`).join('')}</serviceList>
 </device></root>`;

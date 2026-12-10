@@ -502,21 +502,22 @@ html:not(.spot) .glance { inset: 9px; }
 .glance .g-loading { font-size: 48px; color: #5e7f8c; }
 .glance .g-title { font-size: 22px; color: #8fb3c2; letter-spacing: .02em; margin-bottom: 10px; }
 .glance .g-empty { font-size: 22px; color: #9fb3bd; max-width: 62%; text-align: center; line-height: 1.35; }
-/* Weather: hours around the edge at their clock positions. */
-.glance .g-ring { position: absolute; inset: 0; width: 100%; height: 100%; }
-.glance .g-ring-track { fill: none; stroke: #13212a; stroke-width: 9; }
-.glance .g-rain { fill: none; stroke: #3d9bff; stroke-width: 9; stroke-linecap: round; }
-.glance .g-hour text { fill: #c9dbe3; font-size: 19px; text-anchor: middle; font-variant-numeric: tabular-nums; }
-.glance .g-hour .g-hour-at { fill: #5f8090; font-size: 13px; }
-.glance .g-hour.now text { fill: #ffd27a; }
-.glance .g-hour.now .g-hour-at { fill: #c99b4a; }
-.glance .g-weather-mid { position: relative; display: flex; flex-direction: column; align-items: center; margin-top: -92px; }
-.glance .g-temp { font-size: 76px; font-weight: 250; line-height: .95; letter-spacing: -.03em; }
-.glance .g-words { font-size: 18px; color: #a9c2cd; margin-top: 4px; }
-.glance .g-place { font-size: 14px; color: #5f8090; margin-top: 3px; }
-.glance .g-days { position: absolute; bottom: 132px; display: flex; gap: 6px; }
-.glance .g-day { display: flex; flex-direction: column; align-items: center; font-size: 13px; color: #b7cbd4; gap: 0; width: 46px; }
-.glance .g-day small { color: #6c8996; }
+/* Weather: the moving sky (weather-sky.mjs) behind one big temperature; the rain line and the 12 hours as lights. */
+.glance .g-sky { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; }
+.glance .g-weather-mid { position: relative; display: flex; flex-direction: column; align-items: center; margin-top: -46px; }
+.glance .g-temp { font-size: 150px; font-weight: 600; line-height: .9; letter-spacing: -.045em; font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 34px rgba(150, 190, 220, .35), 0 2px 14px rgba(0, 0, 0, .55); }
+.glance .g-word { font-size: 26px; color: #dbe5ec; margin-top: 10px; text-shadow: 0 1px 8px rgba(0, 0, 0, .6); }
+.glance .g-hl { font-size: 18px; color: #8ea4b2; margin-top: 2px; text-shadow: 0 1px 8px rgba(0, 0, 0, .6); }
+.glance .g-soon { position: absolute; bottom: 66px; display: flex; flex-direction: column; align-items: center; gap: 11px; }
+.glance .g-soon-words { font-size: 18px; color: #8cc4ff; text-shadow: 0 1px 8px rgba(0, 0, 0, .7); }
+.glance .g-soon-words.snow { color: #e4efff; }
+.glance .g-soon-words.dry { color: #9fb3bd; }
+.glance .g-lights { display: flex; gap: 5px; }
+.glance .g-lights i { width: 11px; height: 5px; border-radius: 3px; background: rgba(120, 140, 160, .25); }
+.glance .g-lights i.wet { background: #3d9bff; box-shadow: 0 0 8px rgba(61, 155, 255, .7); }
+.glance .g-lights i.snow { background: #e4efff; box-shadow: 0 0 8px rgba(228, 239, 255, .6); }
+.glance .g-lights i.now { background: #f2f8fb; }
 /* Rain map. */
 .glance .g-map { position: absolute; inset: 0; }
 .glance .g-map img { position: absolute; width: 256px; height: 256px; user-select: none; pointer-events: none; }
@@ -608,7 +609,7 @@ html:not(.spot) .glance { inset: 9px; }
 .glance .g-next { margin-top: 10px; max-width: 64%; font-size: 15px; color: #cfe0e7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .glance .g-next .g-when { font-size: 15px; }
 /* A weather warning across the top of the weather screen, in its warning colour. */
-.glance .g-alert { margin-top: 6px; max-width: 280px; padding: 5px 14px; border-radius: 16px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1b1200; background: #ffd23f; }
+.glance .g-alert { max-width: 300px; padding: 6px 16px; border-radius: 18px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #1b1200; background: #ffd23f; }
 .glance .g-alert.orange { background: #ff9a2e; }
 .glance .g-alert.red { background: #e8453c; color: #fff; }
 /* The photo frame (photos.mjs): photos fading into each other, the time over them. */

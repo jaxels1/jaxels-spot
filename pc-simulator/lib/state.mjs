@@ -12,7 +12,7 @@ import { FONTS, THEMES } from '../public/look.mjs';
 import { SOUND_PACKS } from '../public/sound-packs.mjs';
 
 export const defaults = {
-  provider: 'demo', mode: 'modular', personality: 'Be concise, curious, and friendly. You are the jaxels desk companion.',
+  provider: 'demo', mode: 'modular', personality: 'Be concise, curious, and friendly. You are Axel, a desk companion.',
   allow_ai_custom_animations: false,
   wakePhrase: 'hey computer', wakeNeedsHey: false, followUp: 5, language: 'en', vad: .016, popGate: true,
   providers: {
@@ -149,6 +149,8 @@ export function openStore(directory) {
   try { db.exec('ALTER TABLE alarm ADD COLUMN off INTEGER NOT NULL DEFAULT 0'); } catch {}
   const stored = get('SELECT value FROM settings LIMIT 1');
   let config = mergeKnown(structuredClone(defaults), stored ? JSON.parse(stored.value) : {});
+  // jaxels became Axel: a personality still on the old default takes the new one (a written one is kept).
+  if (config.personality === 'Be concise, curious, and friendly. You are the jaxels desk companion.') config.personality = defaults.personality;
   return {
     get config() { return config; },
     publicConfig() { return redact(config); },

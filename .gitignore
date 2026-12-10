@@ -1,5 +1,5 @@
-# Published: the Echo Spot launcher, the brain it runs (the PC simulator) and the shell preview its boot animation is
-# rendered from. Everything else in this folder stays local.
+# Published: the Echo Spot launcher, the brain it runs (the PC simulator), the shell preview its boot animation is
+# rendered from, Axel's logo (branding/) and the README's pictures (docs/). Everything else in this folder stays local.
 /*
 !/.gitignore
 !/.gitattributes
@@ -7,6 +7,8 @@
 !/jaxels-spot/
 !/pc-simulator/
 !/jaxels-os-motion-preview.html
+!/branding/
+!/docs/
 
 # build output (releases carry the APK and zips)
 /jaxels-spot/build/

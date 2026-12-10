@@ -32,7 +32,7 @@
     <!-- Sets the clock from the web when NTP is blocked (Clock.java). Granted only once the flash zip whitelists it. -->
     <uses-permission android:name="android.permission.SET_TIME" />
 
-    <application android:label="jaxels" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
+    <application android:label="Axel" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
         android:usesCleartextTraffic="true" android:extractNativeLibs="true" android:supportsRtl="true">
         <activity android:name=".HomeActivity" android:exported="true" android:launchMode="singleTask"
             android:excludeFromRecents="true" android:stateNotNeeded="true" android:resizeableActivity="false"

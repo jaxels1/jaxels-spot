@@ -15,14 +15,14 @@ const SET = new RegExp(String.raw`^(?:(?:set|turn|change|put|make) (?:the )?${TH
 const MAX = new RegExp(String.raw`^(?:${THING} (?:to )?(?:max|maximum|full|all the way up)|(?:max|maximum|full) ${THING}|turn (?:it|the ${THING}) all the way up)$`);
 const ZERO = new RegExp(String.raw`^(?:mute (?:the |your )?${THING}|${THING} (?:off|to zero|zero)|turn (?:it|the ${THING}) all the way down)$`);
 const ASK = new RegExp(String.raw`^(?:what(?:'s| is) (?:the|your) ${THING}(?: at| level)?|what ${THING} (?:are you|is it)(?: at| on)?|how loud are you)$`);
-const OFF = /^(?:shut (?:yourself |it |the spot |jaxels )?down|shut down (?:yourself|the spot|jaxels|the device)|power (?:yourself |the spot |jaxels )?(?:off|down)|power down|turn (?:yourself|the spot|jaxels|the device) off|turn off (?:yourself|the spot|jaxels|the device)|switch (?:yourself )?off)(?: now| please)?$/;
-const RESTART = /^(?:restart|reboot)(?: yourself| the spot| jaxels| the device)?(?: now| please)?$/;
+const OFF = /^(?:shut (?:yourself |it |the spot |jaxels |axel )?down|shut down (?:yourself|the spot|jaxels|axel|the device)|power (?:yourself |the spot |jaxels |axel )?(?:off|down)|power down|turn (?:yourself|the spot|jaxels|the device) off|turn off (?:yourself|the spot|jaxels|the device)|switch (?:yourself )?off)(?: now| please)?$/;
+const RESTART = /^(?:restart|reboot)(?: yourself| the spot| jaxels| axel| the device)?(?: now| please)?$/;
 const YES = /^(?:yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|confirm|please|yes please|yes do it|i'm sure|im sure|shut down|turn off|power off|restart|reboot)(?: please| do it| now| go ahead)?$/;
 const NO = /^(?:no|nope|nah|cancel|don't|dont|never mind|nevermind|stop|wait|no thanks|not now|stay on)\b/;
 
 // Bedtime (public/bedtime.mjs) by voice: dark now until morning, or the day back.
-const NIGHT = /^(?:good ?night|nighty night|night night|(?:i'm|im|i am) going to (?:bed|sleep)|(?:go|time) to (?:bed|sleep)|(?:turn|switch) (?:off )?(?:the |your )?(?:screen|display)(?: off)?|(?:screen|display) off|lights out|bedtime|go dark)(?: now| please| jaxels| computer)*$/;
-const MORNING = /^(?:good ?morning|(?:turn|switch) (?:on )?(?:the |your )?(?:screen|display)(?: on)?|(?:screen|display) on|wake up|rise and shine)(?: now| please| jaxels| computer)*$/;
+const NIGHT = /^(?:good ?night|nighty night|night night|(?:i'm|im|i am) going to (?:bed|sleep)|(?:go|time) to (?:bed|sleep)|(?:turn|switch) (?:off )?(?:the |your )?(?:screen|display)(?: off)?|(?:screen|display) off|lights out|bedtime|go dark)(?: now| please| jaxels| axel| computer)*$/;
+const MORNING = /^(?:good ?morning|(?:turn|switch) (?:on )?(?:the |your )?(?:screen|display)(?: on)?|(?:screen|display) on|wake up|rise and shine)(?: now| please| jaxels| axel| computer)*$/;
 
 const level = (percent) => Math.round(percent / 10);
 function number(word) {

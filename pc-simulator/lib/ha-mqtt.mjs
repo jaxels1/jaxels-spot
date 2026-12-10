@@ -19,7 +19,7 @@ const hhmm = (a) => `${String(a.hour).padStart(2, '0')}:${String(a.minute).padSt
 
 /** The discovery messages for a device: [[topic, config]]. base is jaxels/<id>. */
 export function discovery({ id, name, version, base }) {
-  const device = { identifiers: [`jaxels_${id}`], name, manufacturer: 'jaxels', model: 'Echo Spot (jaxels)', sw_version: version };
+  const device = { identifiers: [`jaxels_${id}`], name, manufacturer: 'Axel', model: 'Echo Spot (Axel)', sw_version: version };
   // Entity ids from the speaker's name ("Kitchen Spot" -> number.kitchen_spot_volume), so two Spots in one home read apart.
   const slug = String(name).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'jaxels';
   const common = (key, title, extra) => ({ name: title, unique_id: `jaxels_${id}_${key}`, object_id: `${slug}_${key}`, availability_topic: `${base}/status`, device, ...extra });

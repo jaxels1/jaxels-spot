@@ -742,7 +742,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     $('sip-key').placeholder = c.sip?.hasKey ? 'Saved; type to replace' : ''; $('household-key').placeholder = c.household?.hasKey ? 'Saved; type to replace' : '';
     $('call-contacts').value = (c.contacts || []).map((x) => `${x.name} = ${x.to}${x.help ? ', help' : ''}`).join(String.fromCharCode(10));
     $('calls-devices').checked = c.fromDevices !== false; $('calls-dropin').checked = c.dropIn === true;
-    try { const s = await api('calls'); $('sip-status').textContent = !c.sip?.server ? 'No phone system: calls go to other jaxels on the Wi-Fi.' : s.signedIn ? `Signed in to ${s.server}.` : `Not signed in${s.error ? `: ${s.error}` : ''}.`; } catch {}
+    try { const s = await api('calls'); $('sip-status').textContent = !c.sip?.server ? 'No phone system: calls go to other Spots with Axel on the Wi-Fi.' : s.signedIn ? `Signed in to ${s.server}.` : `Not signed in${s.error ? `: ${s.error}` : ''}.`; } catch {}
   }
   form('calls-form', async () => {
     const contacts = $('call-contacts').value.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean).map((line) => {

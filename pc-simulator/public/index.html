@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101519">
-  <title>jaxels · PC simulator</title>
+  <title>Axel · PC simulator</title>
   <link rel="icon" href="/assets/app_icon_48.png">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.mjs"></script>
@@ -34,7 +34,7 @@
   </svg>
   <header class="mast">
     <div class="wrap mast-inner">
-      <div class="brand"><img src="/assets/app_icon_48.png" alt="" width="34" height="34"><h1>jaxels</h1><span>PC simulator</span></div>
+      <div class="brand"><img src="/assets/app_icon_48.png" alt="" width="34" height="34"><h1>Axel</h1><span>PC simulator</span></div>
       <div id="connection" class="connect" role="status"><i></i><span>Connecting</span></div>
     </div>
   </header>
@@ -49,7 +49,7 @@
         <button id="push" type="button" class="push" aria-pressed="false">Push to talk</button>
       </div>
       <div class="bezel">
-        <iframe id="shell" src="/shell.html" title="jaxels circular display" aria-hidden="true" tabindex="-1"></iframe>
+        <iframe id="shell" src="/shell.html" title="Axel circular display" aria-hidden="true" tabindex="-1"></iframe>
         <canvas id="face" width="480" height="480" aria-label="Animated eyes. Drag downward for quick settings." role="img"></canvas>
         <!-- The music player (player-view.mjs): shown while music is loaded and jaxels is idle. -->
         <div id="player" class="player" role="group" aria-label="Now playing" hidden>
@@ -140,7 +140,7 @@
       </div>
 
       <section id="talk-panel" class="panel talk" role="tabpanel" aria-labelledby="talk-tab">
-        <div class="section-title"><div><h2>Talk to jaxels</h2><p id="active-provider">Local demo · No key needed</p></div><button id="interrupt" type="button" class="secondary" disabled>Stop</button></div>
+        <div class="section-title"><div><h2>Talk to Axel</h2><p id="active-provider">Local demo · No key needed</p></div><button id="interrupt" type="button" class="secondary" disabled>Stop</button></div>
         <div class="transcript">
           <div id="conversation" class="conversation" role="region" tabindex="0" aria-label="Conversation" aria-live="off">
             <div id="welcome" class="welcome">
@@ -158,8 +158,8 @@
       </section>
 
       <section id="connections-panel" class="panel settings" role="tabpanel" aria-labelledby="connections-tab" hidden>
-        <div class="section-title"><div><h2>Settings</h2><p>How jaxels gets online, and who answers.</p></div></div>
-        <p id="setup-banner" class="setup-banner" hidden>Let’s set jaxels up: pick Cloud or Local below, then Save and test. That’s all it needs.</p>
+        <div class="section-title"><div><h2>Settings</h2><p>How Axel gets online, and who answers.</p></div></div>
+        <p id="setup-banner" class="setup-banner" hidden>Let’s set Axel up: pick Cloud or Local below, then Save and test. That’s all it needs.</p>
 
         <section class="setting" aria-labelledby="wifi-title">
           <h3 id="wifi-title">Wi-Fi</h3>
@@ -180,7 +180,7 @@
             <p id="wifi-result" class="field-note" role="status"></p>
           </div>
           <div id="wifi-relay" hidden>
-            <p class="field-note">Plug the Spot into a computer by USB and run <code>node relay.mjs</code> (from jaxels-spot/tools) on it. jaxels and the home server then go online through that computer, such as over a phone hotspot.</p>
+            <p class="field-note">Plug the Spot into a computer by USB and run <code>node relay.mjs</code> (from jaxels-spot/tools) on it. Axel and the home server then go online through that computer, such as over a phone hotspot.</p>
           </div>
         </section>
 
@@ -213,7 +213,7 @@
           <h3 id="monitor-title">Baby monitor</h3>
           <form id="monitor-form" class="form-grid">
             <label class="check span-2"><input id="monitor-on" type="checkbox"> Let a paired phone listen to this room</label>
-            <p class="span-2 field-note">Pair your phone (Settings on the Spot, Phone), open jaxels on it and press Listen. The Spot shows “Listening from a phone” while anyone listens, and its mute button stops the sound. Nothing is recorded or kept. Up to four phones at once.</p>
+            <p class="span-2 field-note">Pair your phone (Settings on the Spot, Phone), open Axel on it and press Listen. The Spot shows “Listening from a phone” while anyone listens, and its mute button stops the sound. Nothing is recorded or kept. Up to four phones at once.</p>
             <div class="actions span-2"><button id="monitor-listen" type="button" class="primary">Listen</button><meter id="monitor-level" min="0" max="1" value="0" aria-label="Sound in the room"></meter></div>
             <p id="monitor-result" class="span-2 field-note" role="status"></p>
           </form>
@@ -244,11 +244,11 @@
             <label>Its password<input id="sip-key" type="password" autocomplete="new-password" maxlength="120"></label>
             <p id="sip-status" class="field-note" role="status"></p>
             <label class="span-2">Contacts, one a line: a name, “=”, then a number or a SIP address; add “, help” for the help call<textarea id="call-contacts" rows="4" spellcheck="false" placeholder="Mom = sip:mom@pbx.local&#10;Dad = +44 20 7946 0000, help"></textarea></label>
-            <label class="check"><input id="calls-devices" type="checkbox"> Other jaxels on the Wi-Fi can call this one</label>
-            <label class="check"><input id="calls-dropin" type="checkbox"> Drop In: jaxels with the same household key connect without a tap</label>
-            <label class="span-2">Household key (the same on each of your jaxels; Drop In needs it)<input id="household-key" type="password" autocomplete="new-password" maxlength="120"></label>
+            <label class="check"><input id="calls-devices" type="checkbox"> Other Spots with Axel on the Wi-Fi can call this one</label>
+            <label class="check"><input id="calls-dropin" type="checkbox"> Drop In: Spots with the same household key connect without a tap</label>
+            <label class="span-2">Household key (the same on each of your Spots; Drop In needs it)<input id="household-key" type="password" autocomplete="new-password" maxlength="120"></label>
             <p id="calls-devices-found" class="span-2 field-note"></p>
-            <div class="actions span-2"><button class="primary" type="submit">Save</button><button id="calls-find" type="button" class="text-button">Find jaxels on the Wi-Fi</button></div>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button><button id="calls-find" type="button" class="text-button">Find Spots on the Wi-Fi</button></div>
             <p id="calls-result" class="span-2 field-note" role="status"></p>
           </form>
         </section>
@@ -354,7 +354,7 @@
           <form id="reply-on-form" class="form-grid">
             <h4 class="span-2">Answer on another speaker</h4>
             <label class="span-2">Speaker<select id="reply-on"><option value="">This Spot</option></select></label>
-            <p class="span-2 field-note">jaxels still listens here, and answers through a speaker Home Assistant knows. You can also say “answer on the kitchen speaker” or “answer here”.</p>
+            <p class="span-2 field-note">Axel still listens here, and answers through a speaker Home Assistant knows. You can also say “answer on the kitchen speaker” or “answer here”.</p>
             <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
             <p id="reply-on-result" class="span-2 field-note" role="status"></p>
           </form>
@@ -422,7 +422,7 @@
       </section>
 
       <section id="voice-panel" class="panel" role="tabpanel" aria-labelledby="voice-tab" hidden>
-        <div class="section-title"><div><h2>Voice</h2><p>Choose the mic, speaker, and how jaxels listens.</p></div></div>
+        <div class="section-title"><div><h2>Voice</h2><p>Choose the mic, speaker, and how Axel listens.</p></div></div>
         <form id="voice-form" class="form-grid">
           <label>Microphone<select id="microphone"><option value="">System default</option></select></label>
           <label>Speaker<select id="speaker"><option value="">System default</option></select></label>

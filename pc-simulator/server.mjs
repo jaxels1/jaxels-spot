@@ -146,10 +146,10 @@ const spotAsks = new Map();
 function askSpot(kind, data = {}, ms = 8000) {
   if (!lan) return Promise.reject(new Error("The PC simulator uses this computer's own network: the Wi-Fi list is on the Spot."));
   const pages = [...sessions.values()].filter((session) => session.local);
-  if (!pages.length) return Promise.reject(new Error("The Spot's screen is not showing jaxels right now. Try again in a moment."));
+  if (!pages.length) return Promise.reject(new Error("The Spot's screen is not showing Axel right now. Try again in a moment."));
   const id = randomBytes(8).toString('hex');
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { spotAsks.delete(id); reject(new Error("The Spot's screen did not answer. Update jaxels on the Spot, or try again.")); }, ms);
+    const timer = setTimeout(() => { spotAsks.delete(id); reject(new Error("The Spot's screen did not answer. Update Axel on the Spot, or try again.")); }, ms);
     spotAsks.set(id, (answer) => { clearTimeout(timer); spotAsks.delete(id); if (answer.error) reject(new Error(answer.error)); else resolve(answer.result || {}); });
     for (const session of pages) send(session, 'spot-ask', { id, kind, ...data });
   });
@@ -1174,11 +1174,11 @@ function sessionFrom(url) {
 }
 
 const PAIR_PAGE = (error) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pair with jaxels</title><style>body{margin:0;min-height:100svh;display:grid;place-items:center;background:#101519;color:#eaf2f3;font:17px/1.5 system-ui,sans-serif}
+<title>Pair with Axel</title><style>body{margin:0;min-height:100svh;display:grid;place-items:center;background:#101519;color:#eaf2f3;font:17px/1.5 system-ui,sans-serif}
 main{width:min(88vw,360px)}h1{font-size:1.4rem;margin:0 0 6px}p{color:#a6bac2;margin:0 0 18px}label{display:block;margin-bottom:6px}
 input{box-sizing:border-box;width:100%;font:600 1.6rem/1 ui-monospace,monospace;letter-spacing:.3em;text-align:center;padding:12px;border-radius:10px;border:1px solid #35444d;background:#171e24;color:#eaf2f3}
 button{margin-top:14px;width:100%;padding:12px;border:0;border-radius:10px;background:#9eeefa;color:#10232c;font-weight:700;font-size:1rem}
-.error{color:#ffb7a9;margin-top:12px}</style></head><body><main><h1>Pair with jaxels</h1>
+.error{color:#ffb7a9;margin-top:12px}</style></head><body><main><h1>Pair with Axel</h1>
 <p>On the Spot, swipe down for quick settings and open the browser panel. Enter the 6-digit code shown under the QR code.</p>
 <form method="get" action="/pair"><label for="code">Pairing code</label><input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required autofocus>
 <button type="submit">Pair this browser</button></form>${error ? `<p class="error" role="alert">${error}</p>` : ''}</main></body></html>`;
@@ -1601,11 +1601,11 @@ const warmer = setInterval(() => { void warmHome().catch(() => {}); }, 60_000);
 server.listen(port, bindHost, () => {
   void internet.start();
   setTimeout(() => { void warmHome().catch(() => {}); }, 3000);
-  console.log(`jaxels running at http://localhost:${port}\nData directory: ${directory}\nPress Ctrl+C to stop.`);
+  console.log(`Axel running at http://localhost:${port}\nData directory: ${directory}\nPress Ctrl+C to stop.`);
   if (!lan) return;
   const addresses = Object.values(networkInterfaces()).flat().filter((item) => item?.family === 'IPv4' && !item.internal).map((item) => item.address);
   console.log(`Network access is on: http://${addresses[0] || 'this-address'}:${port}/ (pairing required).`);
-  console.log('Browsers on this network can open jaxels after pairing with the code from the browser panel.');
+  console.log('Browsers on this network can open Axel after pairing with the code from the browser panel.');
 });
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Stop the old simulator or set JAXELS_PORT.` : error.message); process.exit(1); });
 for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => {
