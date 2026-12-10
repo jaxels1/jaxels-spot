@@ -8,8 +8,8 @@
 //   calendar  today and tomorrow, the next thing largest
 //   home      round tiles by area; a tap switches one
 //   todo      a to-do or shopping list (lib/todo.mjs); a tap ticks a thing off, or back
-//   alarms    the alarms waiting: a tap on one changes its time and days, Skip passes over the next ringing, × removes
-//             it, + adds one (server.mjs /api/glance/alarm)
+//   alarms    the alarms waiting: a tap on one changes its time and days (and Skip there passes over its next ringing),
+//             the switch turns it off for a while and back on, × removes it, + adds one (server.mjs /api/glance/alarm)
 
 import { locale } from './i18n.mjs';
 export const ORDER = ['weather', 'radar', 'calendar', 'alarms', 'todo', 'home'];
@@ -108,9 +108,9 @@ function alarmDays(a, now) {
   return order.map((d) => dayName(d)).join(', ');
 }
 export function alarmsMarkup(list, now = new Date()) {
-  const rows = list.slice(0, 4).map((a) => `<div class="g-alarm"><button type="button" class="g-alarm-time" data-act="edit" data-id="${a.id}">${alarmTime(a.hour, a.minute)}</button>`
-    + `<span class="g-alarm-days">${esc(alarmDays(a, now))}</span>`
-    + (a.days?.length ? `<button type="button" class="g-skip" data-act="skip" data-id="${a.id}">Skip</button>` : '<span></span>')
+  const rows = list.slice(0, 4).map((a) => `<div class="g-alarm${a.on === false ? ' off' : ''}"><button type="button" class="g-alarm-time" data-act="edit" data-id="${a.id}">${alarmTime(a.hour, a.minute)}</button>`
+    + `<span class="g-alarm-days">${esc(a.on === false ? 'Turned off' : alarmDays(a, now))}</span>`
+    + `<button type="button" class="g-switch" role="switch" aria-checked="${a.on !== false}" aria-label="Alarm on" data-act="toggle" data-id="${a.id}"><i></i></button>`
     + `<button type="button" class="g-del" data-act="remove" data-id="${a.id}" aria-label="Delete">×</button></div>`).join('');
   return `<div class="g-title">Alarms</div>${rows ? `<div class="g-alarms">${rows}</div>` : '<div class="g-empty">No alarms</div>'}`
     + `${list.length > 4 ? `<div class="g-more">and ${list.length - 4} more</div>` : ''}<button type="button" class="g-add" data-act="add" aria-label="New alarm">+</button>`;
@@ -122,8 +122,8 @@ export function alarmEditMarkup(e) {
     + `<div class="g-spin"><button type="button" data-act="hour" data-step="1" aria-label="Later hour">▲</button><b class="g-hour">${shown}</b><button type="button" data-act="hour" data-step="-1" aria-label="Earlier hour">▼</button></div>`
     + `<span class="g-colon">:</span><div class="g-spin"><button type="button" data-act="minute" data-step="5" aria-label="5 minutes later">▲</button><b class="g-minute">${String(e.minute).padStart(2, '0')}</b><button type="button" data-act="minute" data-step="-5" aria-label="5 minutes earlier">▼</button></div>`
     + (twelve ? `<button type="button" class="g-ampm" data-act="ampm">${e.hour < 12 ? 'AM' : 'PM'}</button>` : '')
-    + `</div><div class="g-weekdays">${chips}</div><div class="g-note">${e.days.size ? 'Repeats on the days lit' : 'Once; light days to repeat'}</div>`
-    + `<div class="g-edit-actions">${e.id ? '<button type="button" class="danger" data-act="remove">Delete</button>' : ''}<button type="button" data-act="cancel">Cancel</button><button type="button" class="primary" data-act="save">Save</button></div>`;
+    + `</div><div class="g-weekdays">${chips}</div><div class="g-note">${e.days.size ? 'Repeats on the lit days' : 'Rings once · tap days to repeat'}</div>`
+    + `<div class="g-edit-actions">${e.id ? '<button type="button" class="danger" data-act="remove">Delete</button>' : ''}${e.repeats ? '<button type="button" data-act="skip">Skip next</button>' : ''}<button type="button" data-act="cancel">Cancel</button><button type="button" class="primary" data-act="save">Save</button></div>`;
 }
 
 // The next seven days: each day with something on it, its things under it.
@@ -216,14 +216,15 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
   async function alarmAct(button) {
     const act = button.dataset.act, id = Number(button.dataset.id) || editing?.id || 0;
     if (act === 'add') editing = { id: 0, hour: 7, minute: 0, days: new Set() };
-    else if (act === 'edit') { const a = alarmList.find((x) => x.id === id); if (a) editing = { id: a.id, hour: a.hour, minute: a.minute, days: new Set(a.days) }; }
+    else if (act === 'edit') { const a = alarmList.find((x) => x.id === id); if (a) editing = { id: a.id, hour: a.hour, minute: a.minute, days: new Set(a.days), repeats: a.days.length > 0 && a.on !== false }; }
     else if (act === 'hour') editing.hour = (editing.hour + Number(button.dataset.step) + 24) % 24;
     else if (act === 'minute') editing.minute = (Math.round(editing.minute / 5) * 5 + Number(button.dataset.step) + 60) % 60;
     else if (act === 'ampm') editing.hour = (editing.hour + 12) % 24;
     else if (act === 'day') { const d = Number(button.dataset.day); if (editing.days.has(d)) editing.days.delete(d); else editing.days.add(d); }
     else if (act === 'cancel') editing = null;
     else {
-      const body = act === 'save' ? { action: editing.id ? 'change' : 'add', id: editing.id, hour: editing.hour, minute: editing.minute, days: [...editing.days] } : { action: act, id };
+      const body = act === 'save' ? { action: editing.id ? 'change' : 'add', id: editing.id, hour: editing.hour, minute: editing.minute, days: [...editing.days] }
+        : act === 'toggle' ? { action: alarmList.find((x) => x.id === id)?.on === false ? 'on' : 'off', id } : { action: act, id };
       button.disabled = true;
       const done = await post('glance/alarm', body).catch((error) => ({ error: error.message }));
       if (done.alarms) alarmList = done.alarms;

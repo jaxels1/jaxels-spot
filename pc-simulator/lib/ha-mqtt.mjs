@@ -1,7 +1,7 @@
 // jaxels in Home Assistant as a device of its own (settings mqtt: { url, username, key }), through MQTT discovery: Home
 // Assistant finds the entities by itself once its MQTT integration uses the same broker. From Home Assistant (its
 // dashboards, automations, voice) you can then:
-//   set the volume; turn bedtime on or off; choose the night screen, night clock style and its brightness; set the wake
+//   set the volume; turn every alarm off for a while (kept) and back on; turn bedtime on or off; choose the night screen, night clock style and its brightness; set the wake
 //   word sensitivity; stop a ringing alarm; say "goodnight" or "good morning" to the screen; open a glance screen
 //   (weather, rain map, calendar, home); and make jaxels say something (Announce: the text is spoken on the Spot)
 // and it shows the next alarm and what is playing. When jaxels goes offline, its broker's last will marks it unavailable.
@@ -20,6 +20,7 @@ export function discovery({ id, name, version, base }) {
   const entity = (domain, key, title, extra) => [`${PREFIX}/${domain}/jaxels_${id}/${key}/config`, common(key, title, extra)];
   return [
     entity('number', 'volume', 'Volume', { command_topic: `${base}/volume/set`, state_topic: `${base}/volume`, min: 0, max: 100, step: 1, unit_of_measurement: '%', icon: 'mdi:volume-high' }),
+    entity('switch', 'alarms', 'Alarms', { command_topic: `${base}/alarms/set`, state_topic: `${base}/alarms`, payload_on: 'ON', payload_off: 'OFF', icon: 'mdi:alarm' }),
     entity('switch', 'bedtime', 'Bedtime', { command_topic: `${base}/bedtime/set`, state_topic: `${base}/bedtime`, payload_on: 'ON', payload_off: 'OFF', icon: 'mdi:weather-night' }),
     entity('select', 'night_screen', 'Night screen', { command_topic: `${base}/night_screen/set`, state_topic: `${base}/night_screen`, options: NIGHT_SCREENS, entity_category: 'config', icon: 'mdi:monitor' }),
     entity('select', 'night_clock', 'Night clock style', { command_topic: `${base}/night_clock/set`, state_topic: `${base}/night_clock`, options: CLOCKS, entity_category: 'config', icon: 'mdi:clock-outline' }),
@@ -41,7 +42,7 @@ export function discovery({ id, name, version, base }) {
 /**
  * The bridge. config() the settings now; save(patch) saves settings (and tells the pages); state() gives
  * { volume, playing: { title, artist } | null, nextAlarm: ms | null, latest: version | '' }; act(kind, data) does the
- * rest on the pages: 'volume', 'ring-stop', 'bedtime' (night/morning), 'glance', 'announce', 'update'.
+ * rest on the pages: 'volume', 'ring-stop', 'bedtime' (night/morning), 'glance', 'announce', 'update', 'alarms' (all on or off).
  */
 export function createHaMqtt({ id, version = '', config, save, state, act, log = () => {} }) {
   let client = null, signature = '', timer = 0, base = '', last = new Map();
@@ -49,7 +50,7 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
     if (!client?.ready) return;
     const c = config(), now = state();
     const values = {
-      volume: String(Math.round(now.volume ?? 50)), bedtime: c.bedtime?.on ? 'ON' : 'OFF',
+      volume: String(Math.round(now.volume ?? 50)), alarms: now.alarmsOn === false ? 'OFF' : 'ON', bedtime: c.bedtime?.on ? 'ON' : 'OFF',
       night_screen: c.bedtime?.screen || 'off', night_clock: c.bedtime?.clock || 'eyes', night_brightness: String(c.bedtime?.level ?? 'auto'),
       wake_sensitivity: c.wakeSensitivity || 'normal', glance: now.glance || 'face',
       next_alarm: now.nextAlarm ? new Date(now.nextAlarm).toISOString() : 'unknown',
@@ -64,6 +65,7 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
   function command(topic, payload) {
     const key = topic.slice(base.length + 1).replace(/\/(set|press|install)$/, ''), c = config(), value = String(payload).trim();
     if (key === 'volume') { const level = Math.round(Number(value)); if (level >= 0 && level <= 100) act('volume', level); }
+    else if (key === 'alarms' && ['ON', 'OFF'].includes(value)) act('alarms', value === 'ON');
     else if (key === 'bedtime' && ['ON', 'OFF'].includes(value)) save({ bedtime: { ...c.bedtime, on: value === 'ON' } });
     else if (key === 'night_screen' && NIGHT_SCREENS.includes(value)) save({ bedtime: { ...c.bedtime, screen: value } });
     else if (key === 'night_clock' && CLOCKS.includes(value)) save({ bedtime: { ...c.bedtime, clock: value } });
@@ -80,11 +82,12 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
     setTimeout(() => publishState(), 300);
   }
   return {
-    /** (Re)connects after the MQTT settings change; nothing when they are blank. */
+    /** (Re)connects after the MQTT settings change (nothing when they are blank); otherwise sends what changed. */
     apply() {
       const c = config(), m = c.mqtt || {}, name = c.spotify?.name || 'Jaxels';
       const next = m.url ? JSON.stringify([m.url, m.username, m.key, name]) : '';
-      if (next === signature) return;
+      // The same broker: settings may still have changed (bedtime, night clock), so they show at once, not at the next 15 s.
+      if (next === signature) { publishState(); return; }
       signature = next; client?.stop(); client = null; clearInterval(timer); last = new Map();
       if (!next) return;
       base = `jaxels/${id}`;

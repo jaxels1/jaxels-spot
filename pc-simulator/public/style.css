@@ -571,8 +571,14 @@ html:not(.spot) .glance { inset: 9px; }
 .glance .g-alarm-time { border: 0; background: none; color: #e8f1f5; padding: 0; font: 600 34px var(--screen-font, system-ui), sans-serif; font-variant-numeric: tabular-nums; text-align: left; }
 .glance .g-alarm-time small, .glance .g-hour small { font-size: 15px; margin-left: 3px; color: #8fa9b5; font-weight: 500; }
 .glance .g-alarm-days { font-size: 14px; color: #8fa9b5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.glance .g-skip, .glance .g-del { border: 0; border-radius: 999px; background: #14232b; color: #b8ccd5; min-height: 40px; font: 14px var(--screen-font, system-ui), sans-serif; padding: 0 12px; }
-.glance .g-del { width: 40px; padding: 0; font-size: 22px; }
+.glance .g-del { border: 0; border-radius: 50%; background: #14232b; color: #b8ccd5; width: 40px; height: 40px; padding: 0; font: 22px var(--screen-font, system-ui), sans-serif; }
+.glance .g-switch { border: 0; background: none; padding: 8px 2px; }
+.glance .g-switch i { display: block; position: relative; width: 50px; height: 28px; border-radius: 14px; background: #ffd27a; transition: background .2s; }
+.glance .g-switch i::after { content: ''; position: absolute; top: 3px; left: 25px; width: 22px; height: 22px; border-radius: 50%; background: #16222a; transition: left .2s; }
+.glance .g-switch[aria-checked="false"] i { background: #2a3a43; }
+.glance .g-switch[aria-checked="false"] i::after { left: 3px; background: #8fa9b5; }
+.glance .g-alarm.off .g-alarm-time { color: #5f7580; }
+.glance .g-alarm.off .g-alarm-time small { color: #4a5f69; }
 .glance .g-add { margin-top: 12px; width: 56px; height: 56px; border-radius: 50%; border: 0; background: #ffd27a; color: #16222a; font-size: 32px; line-height: 1; }
 .glance[data-kind="alarms"] > * { flex-shrink: 0; }
 .glance[data-kind="alarms"] .g-title { margin-bottom: 4px; }
@@ -586,8 +592,8 @@ html:not(.spot) .glance { inset: 9px; }
 .glance .g-weekdays button { width: 40px; height: 40px; border-radius: 50%; border: 0; background: #14232b; color: #8fa9b5; font: 15px var(--screen-font, system-ui), sans-serif; }
 .glance .g-weekdays button.on { background: #ffd27a; color: #16222a; font-weight: 600; }
 .glance .g-note { font-size: 13px; color: #6c8996; margin-top: 5px; line-height: 1.2; }
-.glance .g-edit-actions { display: flex; gap: 10px; margin-top: 10px; }
-.glance .g-edit-actions button { border: 0; border-radius: 999px; background: #14232b; color: #b8ccd5; min-height: 44px; padding: 0 18px; font: 16px var(--screen-font, system-ui), sans-serif; }
+.glance .g-edit-actions { display: flex; gap: 8px; margin-top: 10px; }
+.glance .g-edit-actions button { border: 0; border-radius: 999px; background: #14232b; color: #b8ccd5; min-height: 44px; padding: 0 15px; font: 16px var(--screen-font, system-ui), sans-serif; }
 .glance .g-edit-actions .primary { background: #ffd27a; color: #16222a; font-weight: 600; }
 .glance .g-edit-actions .danger { color: #ff9a8a; }
 /* Calendar: the week and the month. */

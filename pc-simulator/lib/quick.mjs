@@ -21,6 +21,9 @@ const TIMER = [
 ];
 // "Skip tomorrow's alarm", "skip my next alarm", "no alarm tomorrow", "cancel my alarm just for tomorrow": one ringing.
 const SKIP = /^(?:skip (?:my |the )?(?:(?:tomorrow(?: morning)?'?s|next|monday's|tuesday's|wednesday's|thursday's|friday's|saturday's|sunday's) )?alarm(?: (?:for )?tomorrow(?: morning)?| this once| once)?|skip (?:my |the )?alarm|(?:cancel|turn off|switch off) (?:my |the )?(?:(?:tomorrow(?: morning)?'?s|next) )?alarm (?:just )?(?:for )?(?:tomorrow(?: morning)?|this once|once)|(?:no|don't wake me(?: up)?) (?:alarm )?(?:tomorrow(?: morning)?)|(?:cancel|turn off) (?:my |the )?(?:tomorrow(?: morning)?'?s) alarm)$/;
+// All alarms off for a while (a trip) and back on: kept, not deleted ("cancel my alarms" deletes them).
+const ALARMS_OFF = /^(?:turn off|switch off|disable|pause)(?: all(?: of)?)?(?: my| the)? alarms(?: for now| for a while| while i'm away| for the week)?$/;
+const ALARMS_ON = /^(?:turn|switch) (?:all )?(?:of )?(?:my |the )?alarms (?:back )?on(?: again)?$|^(?:turn on|switch on|turn back on|enable|resume|unpause)(?: all(?: of)?)?(?: my| the)? alarms(?: again)?$/;
 const CANCEL = /^(?:cancel|stop|delete|remove|clear|end|turn off)(?: (all(?: of)?(?: the| my)?|the|my|that|this))? (timer|alarm|reminder)(s?)$/;
 const TIME = /^(?:what(?:'s| is) the time|what time is it|tell me the time|do you know (?:the time|what time it is))(?: now| right now)?$/;
 const LIST = /^(?:(?:what|which) (timer|alarm|reminder)s? (?:do i have|have i got|are (?:there|set|running|on))(?: set| running| on)?|(?:list|show|tell me)(?: me)?(?: all)? (?:my |the )?(timer|alarm|reminder)s?|do i have (?:any |a )?(timer|alarm|reminder)s?(?: set| running| on)?|(?:are there|is there) (?:any |a )?(timer|alarm|reminder)s?(?: set| running| on)?)$/;
@@ -83,12 +86,12 @@ function left(ms) {
 
 // "You have one timer, 4 minutes and 10 seconds left." Read from the store, never from memory.
 function listing(kind, alarms, now) {
-  const waiting = alarms.filter((item) => item.kind === kind && !item.fired && item.due > +now).sort((a, b) => a.due - b.due);
+  const waiting = alarms.filter((item) => item.kind === kind && !item.fired && (item.due > +now || item.off)).sort((a, b) => a.off - b.off || a.due - b.due);
   if (!waiting.length) return `You have no ${kind}s set.`;
   const named = (item) => item.label && item.label.toLowerCase() !== kind ? item.label : '';
   const one = (item) => {
     if (kind === 'timer') return `${named(item) ? `the ${timerName(named(item)).toLowerCase()}` : 'one'} with ${left(item.due - now)} left`;
-    if (kind === 'alarm') return `${item.repeat ? `${clock(new Date(item.due))} ${spokenRepeat(item.repeat)}` : spokenWhen(item.due, now)}${named(item) ? ` (${named(item)})` : ''}`;
+    if (kind === 'alarm') return `${item.repeat ? `${clock(new Date(item.due))} ${spokenRepeat(item.repeat)}` : item.off ? clock(new Date(item.due)) : spokenWhen(item.due, now)}${named(item) ? ` (${named(item)})` : ''}${item.off ? ', turned off' : ''}`;
     return `${named(item) || 'a reminder'} at ${spokenWhen(item.due, now)}`;
   };
   if (waiting.length === 1) {
@@ -132,7 +135,7 @@ export function quickCommand(text, alarms = [], now = new Date()) {
   }
   if (SKIP.test(said)) {
     const day = /tomorrow/.test(said) ? 1 : (/(mon|tues|wednes|thurs|fri|satur|sun)day's/.exec(said) || [])[1];
-    const waiting = alarms.filter((item) => item.kind === 'alarm' && !item.fired).sort((a, b) => a.due - b.due);
+    const waiting = alarms.filter((item) => item.kind === 'alarm' && !item.fired && !item.off).sort((a, b) => a.due - b.due);
     const names = ['sun', 'mon', 'tues', 'wednes', 'thurs', 'fri', 'satur'];
     const onDay = (item) => {
       const at = new Date(item.due);
@@ -144,6 +147,14 @@ export function quickCommand(text, alarms = [], now = new Date()) {
     if (!item.repeat) return { cancel: [item.id], reply: `[[nod]] Your ${clock(new Date(item.due))} alarm is cancelled.` };
     const at = new Date(item.due), next = nextDue(item.repeat, at.getHours(), at.getMinutes(), item.due);
     return { tool: 'skip_alarm', input: { id: item.id }, reply: `[[nod]] Skipped. It rings again ${spokenWhen(next, now)}.` };
+  }
+  if (ALARMS_OFF.test(said) || ALARMS_ON.test(said)) {
+    const on = ALARMS_ON.test(said), mine = alarms.filter((item) => item.kind === 'alarm' && !item.fired);
+    if (!mine.length) return { reply: 'You have no alarms set.' };
+    const changing = mine.filter((item) => Boolean(item.off) === on);
+    if (!changing.length) return { reply: on ? 'Your alarms are already on.' : 'Your alarms are already off.' };
+    const count = changing.length === 1 ? 'Your alarm is' : changing.length === 2 ? 'Both alarms are' : `All ${changing.length} alarms are`;
+    return { tool: 'alarms_on', input: { on }, reply: on ? `[[nod]] ${count} back on.` : `[[nod]] ${count} off. Say "turn my alarms back on" when you want them again.` };
   }
   const cancel = CANCEL.exec(said);
   if (cancel) {

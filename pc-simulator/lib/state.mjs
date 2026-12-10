@@ -141,6 +141,8 @@ export function openStore(directory) {
   const run = (sql, ...args) => db.prepare(sql).run(...args);
   // Repeating alarms (lib/alarms.mjs): added after the first installs, so older data gets the column here.
   try { db.exec("ALTER TABLE alarm ADD COLUMN repeat TEXT NOT NULL DEFAULT ''"); } catch {}
+  // An alarm turned off (for a trip) keeps its time and days but does not ring until turned on again.
+  try { db.exec('ALTER TABLE alarm ADD COLUMN off INTEGER NOT NULL DEFAULT 0'); } catch {}
   const stored = get('SELECT value FROM settings LIMIT 1');
   let config = mergeKnown(structuredClone(defaults), stored ? JSON.parse(stored.value) : {});
   return {
@@ -268,9 +270,22 @@ export function openStore(directory) {
       run('UPDATE alarm SET due=? WHERE id=?', next, item.id);
       return { ...item, due: next };
     },
+    /** Turns alarms off without removing them, or back on (ids, or null for all). One turned on after its time had
+     *  passed moves to its next time. The alarms changed. */
+    setAlarmsOn(ids, on, now = Date.now()) {
+      const changed = [];
+      for (const item of all("SELECT * FROM alarm WHERE kind='alarm' AND fired=0")) {
+        if ((ids && !ids.includes(item.id)) || Boolean(item.off) === !on) continue;
+        if (!on) { run('UPDATE alarm SET off=1 WHERE id=?', item.id); changed.push({ ...item, off: 1 }); continue; }
+        const at = new Date(item.due), due = item.due > now ? item.due : nextDue(item.repeat, at.getHours(), at.getMinutes(), now);
+        if (!Number.isFinite(due)) continue;
+        run('UPDATE alarm SET off=0, due=? WHERE id=?', due, item.id); changed.push({ ...item, off: 0, due });
+      }
+      return changed;
+    },
     /** The timers, alarms and reminders due now, marked as fired; a repeating alarm is set again for its next day. */
     takeDue(now) {
-      const due = all('UPDATE alarm SET fired=1 WHERE fired=0 AND due<=? RETURNING id,kind,label,due,repeat', now);
+      const due = all('UPDATE alarm SET fired=1 WHERE fired=0 AND off=0 AND due<=? RETURNING id,kind,label,due,repeat', now);
       for (const item of due) {
         if (!item.repeat) continue;
         const at = new Date(item.due), next = nextDue(item.repeat, at.getHours(), at.getMinutes(), Math.max(now, item.due));

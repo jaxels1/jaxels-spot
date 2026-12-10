@@ -1364,7 +1364,7 @@ if (!remote) ringer = createRinger({ audio, panel: $('ring'), soundFor, log,
   snooze: (alarm) => void api('alarm/snooze', { label: alarm.label, minutes: 9 }).then(({ reply }) => { if (reply) note(reply); void companion.refreshRecords(); }).catch((error) => note(error.message, true)) });
 // Sunrise (bedtime): the ten minutes before an alarm, the dark screen warms up like a sky at dawn.
 function nextAlarmIn() {
-  const now = Date.now(), next = (state.alarms || []).filter((item) => item.kind === 'alarm' && !item.fired && item.due > now).map((item) => item.due).sort((a, b) => a - b)[0];
+  const now = Date.now(), next = (state.alarms || []).filter((item) => item.kind === 'alarm' && !item.fired && !item.off && item.due > now).map((item) => item.due).sort((a, b) => a - b)[0];
   return next ? next - now : Infinity;
 }
 function showSunrise(part) {

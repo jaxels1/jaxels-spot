@@ -113,7 +113,7 @@ let lastRang = null;
 /** The morning briefing (lib/morning.mjs), from what jaxels knows now; at most 5 s for the weather and calendar. */
 function briefing(config, greet = true) {
   const signal = AbortSignal.timeout(5000);
-  const nextAlarm = store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null;
+  const nextAlarm = store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && !item.off && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null;
   return morningBriefing({ greet, nextAlarm, weather: () => glanceWeather(config, signal), calendar: () => glanceCalendar(config, signal) });
 }
 const briefingOn = (config) => config.morning?.briefing !== false;
@@ -121,7 +121,7 @@ const briefingOn = (config) => config.morning?.briefing !== false;
 /** The alarms screen's list: alarms still to ring, soonest first, with their hour, minute and days. */
 function alarmScreen() {
   return store.alarms().filter((a) => a.kind === 'alarm' && !a.fired).map((a) => { const at = new Date(a.due);
-    return { id: a.id, hour: at.getHours(), minute: at.getMinutes(), days: repeatDays(a.repeat), repeat: a.repeat, due: a.due, label: a.label }; });
+    return { id: a.id, hour: at.getHours(), minute: at.getMinutes(), days: repeatDays(a.repeat), repeat: a.repeat, due: a.due, label: a.label, on: !a.off }; });
 }
 function snoozeAlarm(label, minutes) {
   const due = Date.now() + minutes * 60_000;
@@ -307,7 +307,8 @@ let glanceNow = 'face';
 const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAXELS_VERSION || '', config: () => store.config, log: (text) => toPages('log', { text }),
   save(patch) { const settings = store.save(patch); toPages('settings', { bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity }); },
   state: () => ({ volume: knownVolume, glance: glanceNow, playing: nowPlaying?.track ? { title: nowPlaying.track.title, artist: nowPlaying.track.artist } : null,
-    nextAlarm: store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null,
+    alarmsOn: !store.alarms().some((item) => item.kind === 'alarm' && !item.fired) || store.alarms().some((item) => item.kind === 'alarm' && !item.fired && !item.off),
+    nextAlarm: store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && !item.off && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null,
     // The launcher's updater writes what it found beside the brain's data folder (Updater.java, update.json).
     latest: (() => { try { return String(JSON.parse(readFileSync(resolve(directory, '..', 'update.json'), 'utf8')).latest || ''); } catch { return ''; } })() }),
   act(kind, value) {
@@ -317,6 +318,7 @@ const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAX
     else if (kind === 'glance') { glanceNow = value; toPages('glance', { kind: value === 'face' ? null : value }); setTimeout(() => { glanceNow = 'face'; haMqtt.changed(); }, 60_000); }
     else if (kind === 'announce') toPages('announce', { text: value });
     else if (kind === 'update') toPages('device', { update: 'check' });
+    else if (kind === 'alarms') { store.setAlarmsOn(null, value); toPages('alarms_changed', {}); }
   } });
 haMqtt.apply();
 /** What was cast: its sound or cover, passed through from where it is (with seeking). */
@@ -393,7 +395,7 @@ function situation(now = new Date()) {
     const { title, artist } = nowPlaying.track;
     parts.push(`Music ${nowPlaying.playing ? 'playing' : 'paused'}: ${title}${artist ? ` by ${artist}` : ''}.`);
   }
-  const waiting = store.alarms().filter((item) => !item.fired && item.due > +now).sort((a, b) => a.due - b.due).slice(0, 4);
+  const waiting = store.alarms().filter((item) => !item.fired && !item.off && item.due > +now).sort((a, b) => a.due - b.due).slice(0, 4);
   if (waiting.length) parts.push(`Set: ${waiting.map((item) => item.kind === 'timer'
     ? `${item.label || 'a'} timer, ${spokenDuration(Math.max(1, Math.round((item.due - now) / 1000)))} left`
     : `${item.label || `a ${item.kind}`} at ${spokenWhen(item.due, now)}`).join('; ')}.`);
@@ -745,7 +747,7 @@ async function turn(session, input) {
     }
     if (quick.tool) {
       const done = await tool(quick.tool, quick.input);
-      if (done?.error) quick.reply = quick.tool === 'skip_alarm' ? `Sorry, I couldn't skip it. ${done.error}` : `Sorry, I couldn't set that ${quick.tool === 'set_alarm' ? 'alarm' : 'timer'}. ${done.error}`;
+      if (done?.error) quick.reply = quick.tool === 'skip_alarm' ? `Sorry, I couldn't skip it. ${done.error}` : quick.tool === 'alarms_on' ? `Sorry, I couldn't change your alarms. ${done.error}` : `Sorry, I couldn't set that ${quick.tool === 'set_alarm' ? 'alarm' : 'timer'}. ${done.error}`;
     }
     for (const id of quick.cancel || []) await tool('cancel_alarm', { id });
     if (quick.snooze) { toPages('ring', { stop: 'snoozed' }); quick.reply = snoozeAlarm(quick.snooze.label, quick.snooze.minutes); }
@@ -1267,6 +1269,7 @@ async function api(request, response, url) {
     const input = await body(request), id = Number(input.id), what = string(input.action, 10);
     try {
       if (what === 'remove') store.removeAlarm(id);
+      else if (what === 'on' || what === 'off') { if (!store.setAlarmsOn([id], what === 'on').length) throw new Error('That alarm is not waiting.'); }
       else if (what === 'skip') { if (!store.skipAlarm(id)) throw new Error('That alarm is not waiting.'); }
       else if (what === 'add' || what === 'change') {
         const hour = Number(input.hour), minute = Number(input.minute);

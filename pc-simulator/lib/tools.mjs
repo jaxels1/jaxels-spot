@@ -46,6 +46,7 @@ export const toolList = [
   tool('set_reminder', 'Set a spoken reminder for a local date and time such as 2026-12-06T07:00:00, or a number of seconds from now.', { when: str, seconds: num, label: str }, ['label']),
   tool('list_alarms', 'List timers, alarms, and reminders.'),
   tool('cancel_alarm', 'Cancel a timer, alarm, or reminder by its id.', { id: num }, ['id']),
+  tool('alarms_on', 'Turn alarms off without deleting them (for a trip), or back on. Give id for one alarm; leave it out for all of them.', { on: { type: 'boolean' }, id: num }, ['on']),
   tool('skip_alarm', 'Skip the next ringing of an alarm by its id ("skip tomorrow’s alarm"): a repeating alarm rings again on its next day; a one-time alarm is cancelled.', { id: num }, ['id']),
   tool('remember_fact', 'Save a fact in the local memory database, when requested.', { name: str, value: str }, ['name', 'value']),
   tool('recall_memory', 'Search persistent memory.', { query: str }),
@@ -394,7 +395,7 @@ export function createExecutor(store, emit, requestVision, signal, playMusic = n
         // times in milliseconds), the home model listed timers that were over or cancelled.
         const now = Date.now(), waiting = store.alarms().filter((item) => !item.fired);
         const group = (kind) => waiting.filter((item) => item.kind === kind).map((item) => ({ id: item.id, label: item.label,
-          ...(kind === 'timer' ? { time_left: spokenDuration(Math.max(1, Math.round((item.due - now) / 1000))) } : { at: spokenWhen(item.due) }) }));
+          ...(kind === 'timer' ? { time_left: spokenDuration(Math.max(1, Math.round((item.due - now) / 1000))) } : { at: spokenWhen(item.due) }), ...(item.off ? { off: true } : {}) }));
         return { timers: group('timer'), alarms: group('alarm'), reminders: group('reminder') };
       }
       if (name === 'world_time') return worldTime(input.timezone);
@@ -413,6 +414,11 @@ export function createExecutor(store, emit, requestVision, signal, playMusic = n
       if (name === 'set_volume') return device ? device.volume(input) : { error: 'The volume cannot be changed here.' };
       if (name === 'power') return device ? device.power(input.action) : { error: 'jaxels cannot turn off from here.' };
       if (name === 'cancel_alarm') { const removed = store.removeAlarm(input.id); if (removed) emit('alarms_changed', {}); return { removed }; }
+      if (name === 'alarms_on') {
+        const changed = store.setAlarmsOn(input.id != null ? [Number(input.id)] : null, input.on !== false);
+        emit('alarms_changed', {});
+        return { turned: input.on !== false ? 'on' : 'off', alarms: changed.map((item) => ({ id: item.id, at: spokenWhen(item.due) })) };
+      }
       if (name === 'skip_alarm') { const skipped = store.skipAlarm(input.id); if (!skipped) throw new Error('No such alarm waiting.'); emit('alarms_changed', {}); return { skipped: skipped.removed ? 'cancelled' : 'skipped', next: skipped.removed ? null : localStamp(skipped.due) }; }
       if (['set_timer', 'set_alarm', 'set_reminder'].includes(name)) {
         // An alarm's date wins over seconds: the home model sometimes sends both, the seconds worked out wrong.
