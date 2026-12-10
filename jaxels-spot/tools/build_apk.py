@@ -220,6 +220,14 @@ def main():
     args = parser.parse_args()
 
     version = json.loads((ROOT / 'version.json').read_text(encoding='utf-8'))
+    # The repository README names the current release; every build sets it from version.json, so it never goes stale.
+    readme = ROOT.parent / 'README.md'
+    if readme.exists():
+        text = readme.read_text(encoding='utf-8')
+        fresh = re.sub(r'The current one is v[0-9.]+ \(beta\)\.', f"The current one is v{version['versionName']} (beta).", text)
+        if fresh != text:
+            readme.write_text(fresh, encoding='utf-8', newline='\n')
+            print(f"  README: current version set to v{version['versionName']}")
     code, name = int(version['versionCode']), str(version['versionName'])
     tools = sdk_tools()
     build = ROOT / 'build' / 'apk'

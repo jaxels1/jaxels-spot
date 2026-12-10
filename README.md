@@ -8,7 +8,7 @@ buttons and updates itself from this repository's releases.
 - **Releases:** each one carries `jaxels-spot.apk` and `jaxels-spot.json` (read by the Spot's updater), the TWRP flash
   zip, the uninstall zip and the third-party notices.
 
-**Status: beta.** Every release before v1.0.0 is a beta. The current one is v0.2.0 (beta).
+**Status: beta.** Every release before v1.0.0 is a beta. The current one is v0.5.3 (beta).
 
 ## Features
 
