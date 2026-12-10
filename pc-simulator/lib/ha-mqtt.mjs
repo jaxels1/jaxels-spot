@@ -3,13 +3,19 @@
 // dashboards, automations, voice) you can then:
 //   set the volume; turn every alarm off for a while (kept) and back on; turn bedtime on or off; choose the night screen, night clock style and its brightness; set the wake
 //   word sensitivity; stop a ringing alarm; say "goodnight" or "good morning" to the screen; open a glance screen
-//   (weather, rain map, calendar, home); and make jaxels say something (Announce: the text is spoken on the Spot)
+//   (weather, rain map, calendar, home); and make jaxels say something (Announce: the text is spoken on the Spot);
+//   change one alarm's time or turn it alone off (each alarm has its own time and switch, made and removed with it),
+//   and add one (New alarm)
 // and it shows the next alarm and what is playing. When jaxels goes offline, its broker's last will marks it unavailable.
 import { createMqtt } from './mqtt.mjs';
 
 const PREFIX = 'homeassistant';
 const NIGHT_SCREENS = ['off', 'dark', 'clock'], CLOCKS = ['eyes', 'red', 'moon', 'hands'], LEVELS = ['auto', ...Array.from({ length: 10 }, (_, i) => String(i + 1))];
 const GLANCES = ['weather', 'radar', 'calendar', 'home'];
+const TIME = '^([01]?[0-9]|2[0-3]):[0-5][0-9]$';
+/** "7:05" -> { hour: 7, minute: 5 }, or null. */
+export function readTime(text) { const m = /^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/.exec(String(text)); return m ? { hour: Number(m[1]), minute: Number(m[2]) } : null; }
+const hhmm = (a) => `${String(a.hour).padStart(2, '0')}:${String(a.minute).padStart(2, '0')}`;
 
 /** The discovery messages for a device: [[topic, config]]. base is jaxels/<id>. */
 export function discovery({ id, name, version, base }) {
@@ -30,6 +36,7 @@ export function discovery({ id, name, version, base }) {
     entity('button', 'stop_alarm', 'Stop alarm', { command_topic: `${base}/stop_alarm/press`, icon: 'mdi:alarm-off' }),
     entity('button', 'goodnight', 'Goodnight', { command_topic: `${base}/goodnight/press`, icon: 'mdi:sleep' }),
     entity('button', 'good_morning', 'Good morning', { command_topic: `${base}/good_morning/press`, icon: 'mdi:white-balance-sunny' }),
+    entity('text', 'new_alarm', 'New alarm', { command_topic: `${base}/new_alarm/set`, state_topic: `${base}/new_alarm`, min: 0, max: 5, pattern: `${TIME.slice(0, -1)}|^$`, icon: 'mdi:alarm-plus' }),
     entity('text', 'announce', 'Announce', { command_topic: `${base}/announce/set`, state_topic: `${base}/announce`, max: 200, icon: 'mdi:bullhorn' }),
     entity('sensor', 'next_alarm', 'Next alarm', { state_topic: `${base}/next_alarm`, device_class: 'timestamp', icon: 'mdi:alarm' }),
     entity('sensor', 'now_playing', 'Now playing', { state_topic: `${base}/now_playing`, icon: 'mdi:music' }),
@@ -42,10 +49,24 @@ export function discovery({ id, name, version, base }) {
 /**
  * The bridge. config() the settings now; save(patch) saves settings (and tells the pages); state() gives
  * { volume, playing: { title, artist } | null, nextAlarm: ms | null, latest: version | '' }; act(kind, data) does the
- * rest on the pages: 'volume', 'ring-stop', 'bedtime' (night/morning), 'glance', 'announce', 'update', 'alarms' (all on or off).
+ * rest on the pages: 'volume', 'ring-stop', 'bedtime' (night/morning), 'glance', 'announce', 'update', 'alarms' (all on or off),
+ * 'alarm-time' { id, hour, minute }, 'alarm-on' { id, on }, 'alarm-new' { hour, minute }. state().alarms: the waiting
+ * alarms, [{ id, hour, minute, label, on }].
  */
+/** One alarm's own entities (its time and its switch), numbered by when it was made; [] config bodies remove them. */
+export function alarmDiscovery({ id, name, base, alarm, index, remove = false }) {
+  const device = { identifiers: [`jaxels_${id}`] };
+  const slug = String(name).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'jaxels';
+  const key = `alarm_${alarm.id}`, title = `Alarm ${index + 1}${alarm.label && alarm.label.toLowerCase() !== 'alarm' ? ` (${alarm.label})` : ''}`;
+  const common = (k, t, extra) => ({ name: t, unique_id: `jaxels_${id}_${k}`, object_id: `${slug}_${k}`, availability_topic: `${base}/status`, device, ...extra });
+  return [
+    [`${PREFIX}/text/jaxels_${id}/${key}/config`, remove ? '' : common(key, `${title} time`, { command_topic: `${base}/${key}/set`, state_topic: `${base}/${key}`, min: 4, max: 5, pattern: TIME, icon: 'mdi:alarm' })],
+    [`${PREFIX}/switch/jaxels_${id}/${key}_on/config`, remove ? '' : common(`${key}_on`, title, { command_topic: `${base}/${key}_on/set`, state_topic: `${base}/${key}_on`, payload_on: 'ON', payload_off: 'OFF', icon: 'mdi:alarm-check' })],
+  ];
+}
+
 export function createHaMqtt({ id, version = '', config, save, state, act, log = () => {} }) {
-  let client = null, signature = '', timer = 0, base = '', last = new Map();
+  let client = null, signature = '', timer = 0, base = '', last = new Map(), shown = new Map(); // alarm id -> its title in Home Assistant
   function publishState(force = false) {
     if (!client?.ready) return;
     const c = config(), now = state();
@@ -57,6 +78,21 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
       now_playing: now.playing ? [now.playing.title, now.playing.artist].filter(Boolean).join(' — ').slice(0, 250) : 'Nothing',
       ...(version ? { firmware: JSON.stringify({ installed_version: version, latest_version: now.latest || version }) } : {}),
     };
+    // Each waiting alarm: its entities when it is new (or renumbered), then its time and switch; a gone one is removed.
+    const alarms = [...(now.alarms || [])].sort((a, b) => a.id - b.id), name = c.spotify?.name || 'Jaxels';
+    alarms.forEach((alarm, index) => {
+      const title = `${index}:${alarm.label}`;
+      if (force || shown.get(alarm.id) !== title) {
+        for (const [topic, body] of alarmDiscovery({ id, name, base, alarm, index })) client.publish(topic, JSON.stringify(body), true);
+        shown.set(alarm.id, title);
+      }
+      values[`alarm_${alarm.id}`] = hhmm(alarm); values[`alarm_${alarm.id}_on`] = alarm.on === false ? 'OFF' : 'ON';
+    });
+    for (const gone of [...shown.keys()].filter((key) => !alarms.some((a) => a.id === key))) {
+      for (const [topic] of alarmDiscovery({ id, name, base, alarm: { id: gone }, index: 0, remove: true })) client.publish(topic, '', true);
+      for (const key of [`alarm_${gone}`, `alarm_${gone}_on`]) { client.publish(`${base}/${key}`, '', true); last.delete(key); }
+      shown.delete(gone);
+    }
     for (const [key, value] of Object.entries(values)) {
       if (!force && last.get(key) === value) continue;
       last.set(key, value); client.publish(`${base}/${key}`, value, true);
@@ -76,6 +112,9 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
     else if (key === 'goodnight') act('bedtime', 'night');
     else if (key === 'good_morning') act('bedtime', 'morning');
     else if (key === 'firmware' && version) act('update');
+    else if (/^alarm_\d+$/.test(key) && readTime(value)) act('alarm-time', { id: Number(key.slice(6)), ...readTime(value) });
+    else if (/^alarm_\d+_on$/.test(key) && ['ON', 'OFF'].includes(value)) act('alarm-on', { id: Number(key.slice(6, -3)), on: value === 'ON' });
+    else if (key === 'new_alarm' && readTime(value)) act('alarm-new', readTime(value));
     else if (key === 'announce' && value) { act('announce', value.slice(0, 200)); client.publish(`${base}/announce`, value.slice(0, 200), true); }
     else return;
     log(`Home Assistant · ${key}${value && key !== 'announce' ? ` ${value}` : ''}`);
@@ -88,7 +127,7 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
       const next = m.url ? JSON.stringify([m.url, m.username, m.key, name]) : '';
       // The same broker: settings may still have changed (bedtime, night clock), so they show at once, not at the next 15 s.
       if (next === signature) { publishState(); return; }
-      signature = next; client?.stop(); client = null; clearInterval(timer); last = new Map();
+      signature = next; client?.stop(); client = null; clearInterval(timer); last = new Map(); shown = new Map();
       if (!next) return;
       base = `jaxels/${id}`;
       try {

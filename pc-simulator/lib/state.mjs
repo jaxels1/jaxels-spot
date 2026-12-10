@@ -267,6 +267,11 @@ export function openStore(directory) {
       return get('SELECT * FROM alarm WHERE id=?', id);
     },
     removeAlarm(id) { return run('DELETE FROM alarm WHERE id=?', Number(id)).changes > 0; },
+    /** Changes a waiting alarm's time (and days) in place: it keeps its id, label and on or off. */
+    changeAlarm(id, due, repeat) {
+      if (!Number.isFinite(due) || due < Date.now()) throw new Error('Choose a future time.');
+      return run('UPDATE alarm SET due=?, repeat=? WHERE id=? AND kind=? AND fired=0', Math.round(due), tidyRepeat(repeat), Number(id), 'alarm').changes > 0;
+    },
     /** Skips one ringing: a repeating alarm moves on to its next day; a one-time alarm is removed. */
     skipAlarm(id) {
       const item = get('SELECT * FROM alarm WHERE id=? AND fired=0', Number(id));

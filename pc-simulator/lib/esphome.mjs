@@ -2,7 +2,8 @@
 // with ESPHome's native API on TCP 6053, encrypted with Noise (Noise_NNpsk0_25519_ChaChaPoly_SHA256, the key shown in
 // Settings) or, with no key, in plain text. What it offers Home Assistant:
 //   a media player (the Spot's speaker: play a link, pause, stop, volume, mute, announcements over the music),
-//   switches (alarms on or off, bedtime), buttons (stop the alarm, goodnight, good morning), the next alarm, and
+//   switches (alarms on or off, bedtime), buttons (stop the alarm, goodnight, good morning), the next alarm, four alarm
+//   slots (each alarm's time to change, and its own switch; a time typed in an empty slot adds an alarm), and
 //   the voice assistant's announcements (assist_satellite.announce), timers and its wake word list.
 // The messages are ESPHome's api.proto (MIT, github.com/esphome/esphome); only those used here are written out.
 
@@ -76,6 +77,7 @@ export const MSG = {
   ListEntitiesMediaPlayerResponse: 63, MediaPlayerStateResponse: 64, MediaPlayerCommandRequest: 65,
   SubscribeVoiceAssistantRequest: 89, VoiceAssistantRequest: 90, VoiceAssistantResponse: 91, VoiceAssistantEventResponse: 92,
   VoiceAssistantAudio: 106, VoiceAssistantTimerEventResponse: 115, VoiceAssistantAnnounceRequest: 119, VoiceAssistantAnnounceFinished: 120,
+  ListEntitiesTextResponse: 97, TextStateResponse: 98, TextCommandRequest: 99,
   VoiceAssistantConfigurationRequest: 121, VoiceAssistantConfigurationResponse: 122, VoiceAssistantSetConfiguration: 123,
 };
 export const VOICE_EVENT = { ERROR: 0, RUN_START: 1, RUN_END: 2, STT_START: 3, STT_END: 4, INTENT_START: 5, INTENT_END: 6, TTS_START: 7, TTS_END: 8,
@@ -87,6 +89,10 @@ export const MEDIA_COMMAND = { PLAY: 0, PAUSE: 1, STOP: 2, MUTE: 3, UNMUTE: 4, T
 // aioesphomeapi's VoiceAssistantFeature and MediaPlayerEntityFeature flags.
 export const VOICE = { VOICE_ASSISTANT: 1, SPEAKER: 2, API_AUDIO: 4, TIMERS: 8, ANNOUNCE: 16, START_CONVERSATION: 32 };
 const MEDIA_FEATURES = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 9) | (1 << 12) | (1 << 14) | (1 << 20); // pause, volume set, mute, play media, stop, play, announce
+
+const slots = (s) => [...(s.alarms || [])].sort((a, b) => a.id - b.id).slice(0, 4);
+const hhmm = (a) => `${String(a.hour).padStart(2, '0')}:${String(a.minute).padStart(2, '0')}`;
+const readTime = (text) => { const m = /^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/.exec(String(text)); return m ? { hour: Number(m[1]), minute: Number(m[2]) } : null; };
 
 /** ESPHome's entity key: the FNV-1 hash of its object id. */
 export function entityKey(objectId) {
@@ -173,6 +179,11 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
     { kind: 'button', id: 'goodnight', name: 'Goodnight', icon: 'mdi:power-sleep' },
     { kind: 'button', id: 'good_morning', name: 'Good morning', icon: 'mdi:weather-sunny' },
     { kind: 'text', id: 'next_alarm', name: 'Next alarm', icon: 'mdi:alarm', deviceClass: 'timestamp' },
+    // The waiting alarms in the order they were made, four at most (ESPHome's entities are fixed while connected).
+    ...[0, 1, 2, 3].flatMap((slot) => [
+      { kind: 'time', id: `alarm_${slot + 1}`, name: `Alarm ${slot + 1} time`, icon: 'mdi:alarm', slot },
+      { kind: 'switch', id: `alarm_${slot + 1}_on`, name: `Alarm ${slot + 1}`, icon: 'mdi:alarm-check', slot },
+    ]),
   ].map((e) => ({ ...e, key: entityKey(e.id) }));
   const byKey = new Map(ENTITIES.map((e) => [e.key, e]));
 
@@ -181,6 +192,7 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
       const common = [[1, 'string', e.id], [2, 'fixed32', e.key], [3, 'string', e.name], [5, 'string', e.icon]];
       if (e.kind === 'switch') return [MSG.ListEntitiesSwitchResponse, encode(common)];
       if (e.kind === 'button') return [MSG.ListEntitiesButtonResponse, encode(common)];
+      if (e.kind === 'time') return [MSG.ListEntitiesTextResponse, encode([...common, [8, 'uint', 0], [9, 'uint', 5], [10, 'string', '^(([01]?[0-9]|2[0-3]):[0-5][0-9])?$']])];
       if (e.kind === 'text') return [MSG.ListEntitiesTextSensorResponse, encode([...common, [8, 'string', e.deviceClass]])];
       const formats = [encode([[1, 'string', 'mp3'], [2, 'uint', 48000], [3, 'uint', 2], [4, 'enum', 0]]), encode([[1, 'string', 'mp3'], [2, 'uint', 48000], [3, 'uint', 1], [4, 'enum', 1]])];
       return [MSG.ListEntitiesMediaPlayerResponse, encode([...common, [8, 'bool', true], ...formats.map((f) => [9, 'message', f]), [11, 'uint', MEDIA_FEATURES]])];
@@ -190,6 +202,9 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
     const s = state();
     return ENTITIES.filter((e) => e.kind !== 'button').map((e) => {
       if (e.kind === 'media') return [MSG.MediaPlayerStateResponse, encode([[1, 'fixed32', e.key], [2, 'enum', MEDIA[String(s.media || 'idle').toUpperCase()] || MEDIA.IDLE], [3, 'float', Math.max(0, Math.min(1, (s.volume ?? 50) / 100))], [4, 'bool', Boolean(s.muted)]])];
+      const alarm = e.slot !== undefined ? slots(s)[e.slot] : null;
+      if (e.kind === 'time') return [MSG.TextStateResponse, encode([[1, 'fixed32', e.key], [2, 'string', alarm ? hhmm(alarm) : '']])];
+      if (e.slot !== undefined) return [MSG.SwitchStateResponse, encode([[1, 'fixed32', e.key], [2, 'bool', Boolean(alarm && alarm.on !== false)]])];
       if (e.id === 'alarms') return [MSG.SwitchStateResponse, encode([[1, 'fixed32', e.key], [2, 'bool', s.alarmsOn !== false]])];
       if (e.id === 'bedtime') return [MSG.SwitchStateResponse, encode([[1, 'fixed32', e.key], [2, 'bool', Boolean(s.bedtime)]])];
       return [MSG.TextSensorStateResponse, encode([[1, 'fixed32', e.key], [2, 'string', s.nextAlarm ? new Date(s.nextAlarm).toISOString() : ''], [3, 'bool', !s.nextAlarm]])];
@@ -276,7 +291,17 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
           client.send(MSG.ListEntitiesDoneResponse);
           break;
         case MSG.SubscribeStatesRequest: client.subscribed = true; sendStates(client, true); break;
-        case MSG.SwitchCommandRequest: { const e = byKey.get(m.fixed32(1)); if (e?.kind === 'switch') act('switch', { id: e.id, on: m.bool(2) }); setTimeout(changed, 200); break; }
+        case MSG.SwitchCommandRequest: {
+          const e = byKey.get(m.fixed32(1));
+          if (e?.slot !== undefined) { const alarm = slots(state())[e.slot]; if (alarm) act('alarm-on', { id: alarm.id, on: m.bool(2) }); }
+          else if (e?.kind === 'switch') act('switch', { id: e.id, on: m.bool(2) });
+          setTimeout(changed, 200); break;
+        }
+        case MSG.TextCommandRequest: {
+          const e = byKey.get(m.fixed32(1)), time = readTime(m.string(2));
+          if (e?.kind === 'time' && time) { const alarm = slots(state())[e.slot]; act(alarm ? 'alarm-time' : 'alarm-new', alarm ? { id: alarm.id, ...time } : time); }
+          setTimeout(changed, 200); break;
+        }
         case MSG.ButtonCommandRequest: { const e = byKey.get(m.fixed32(1)); if (e?.kind === 'button') act('button', e.id); break; }
         case MSG.MediaPlayerCommandRequest: {
           if (m.bool(4)) act('volume', Math.round(m.float(5) * 100));

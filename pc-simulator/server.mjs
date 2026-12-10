@@ -305,6 +305,17 @@ async function todoScreen(config, name) {
 }
 const photoStore = createPhotoStore(directory);
 let glanceNow = 'face';
+// One alarm changed from Home Assistant (MQTT or ESPHome): its time (keeping its days), on or off alone, or a new one.
+function alarmFromHome(kind, value) {
+  try {
+    const alarm = alarmScreen().find((a) => a.id === value.id);
+    if (kind === 'alarm-time' && alarm) store.changeAlarm(alarm.id, nextDue(alarm.repeat, value.hour, value.minute), alarm.repeat);
+    else if (kind === 'alarm-on' && alarm) store.setAlarmsOn([alarm.id], value.on);
+    else if (kind === 'alarm-new') store.schedule('alarm', 'alarm', nextDue('', value.hour, value.minute));
+    else return;
+    toPages('alarms_changed', {});
+  } catch (error) { toPages('log', { text: `Home Assistant · alarm · ${message(error)}` }); }
+}
 // For Home Assistant (MQTT and ESPHome): whether the alarms are on (none set counts as on), and the next one to ring.
 const alarmsOnNow = () => !store.alarms().some((item) => item.kind === 'alarm' && !item.fired) || store.alarms().some((item) => item.kind === 'alarm' && !item.fired && !item.off);
 const nextAlarmAt = () => store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && !item.off && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null;
@@ -312,7 +323,7 @@ const saveFromHome = (patch) => { const settings = store.save(patch); toPages('s
 const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAXELS_VERSION || '', config: () => store.config, log: (text) => toPages('log', { text }),
   save: saveFromHome,
   state: () => ({ volume: knownVolume, glance: glanceNow, playing: nowPlaying?.track ? { title: nowPlaying.track.title, artist: nowPlaying.track.artist } : null,
-    alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(),
+    alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(), alarms: alarmScreen(),
     // The launcher's updater writes what it found beside the brain's data folder (Updater.java, update.json).
     latest: (() => { try { return String(JSON.parse(readFileSync(resolve(directory, '..', 'update.json'), 'utf8')).latest || ''); } catch { return ''; } })() }),
   act(kind, value) {
@@ -323,6 +334,7 @@ const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAX
     else if (kind === 'announce') toPages('announce', { text: value });
     else if (kind === 'update') toPages('device', { update: 'check' });
     else if (kind === 'alarms') { store.setAlarmsOn(null, value); toPages('alarms_changed', {}); }
+    else if (kind.startsWith('alarm-')) alarmFromHome(kind, value);
   } });
 haMqtt.apply();
 // jaxels as an ESPHome device (lib/esphome.mjs), when turned on in Settings, Home Assistant: Home Assistant finds it on
@@ -357,7 +369,7 @@ async function announceFromHome({ url, text }) {
 const esphome = createEsphome({ port: esphomePort, host: lan ? '0.0.0.0' : '127.0.0.1', log: (text) => toPages('log', { text }),
   config: () => ({ on: store.config.esphome?.on === true, key: store.config.esphome?.encryption || '', name: espName, mac: espMac,
     friendlyName: store.config.spotify?.name || 'Jaxels', version: process.env.JAXELS_VERSION || '' }),
-  state: () => ({ volume: mutedFrom ?? knownVolume, muted: mutedFrom !== null, alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(), bedtime: store.config.bedtime?.on === true,
+  state: () => ({ volume: mutedFrom ?? knownVolume, muted: mutedFrom !== null, alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(), alarms: alarmScreen(), bedtime: store.config.bedtime?.on === true,
     media: announcing.size ? 'announcing' : nowPlaying?.track ? (nowPlaying.playing ? 'playing' : 'paused') : 'idle' }),
   act(kind, value) {
     if (kind === 'volume') { mutedFrom = null; knownVolume = value; toPages('device', { volume: value, show: true }); }
@@ -369,7 +381,8 @@ const esphome = createEsphome({ port: esphomePort, host: lan ? '0.0.0.0' : '127.
     else if (kind === 'button') {
       if (value === 'stop_alarm') toPages('ring', { stop: 'Home Assistant' });
       else toPages('device', { bedtime: value === 'goodnight' ? 'night' : 'morning' });
-    } else if (kind === 'announce') return announceFromHome(value);
+    } else if (kind.startsWith('alarm-')) alarmFromHome(kind, value);
+    else if (kind === 'announce') return announceFromHome(value);
     else if (kind === 'media') {
       if (value.command === 'url' && value.announcement) return announceFromHome({ url: value.url });
       if (value.command === 'url') {
@@ -1382,9 +1395,9 @@ async function api(request, response, url) {
         if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error('Choose a time.');
         const days = Array.isArray(input.days) ? [...new Set(input.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() : [];
         const repeat = tidyRepeat(days.join(',')), due = nextDue(repeat, hour, minute);
-        const label = what === 'change' ? store.alarms().find((a) => a.id === id)?.label || 'alarm' : 'alarm';
-        if (what === 'change') store.removeAlarm(id);
-        store.schedule('alarm', label, due, repeat);
+        // A change keeps the alarm (its id, label and switch), so Home Assistant's controls for it stay its own.
+        if (what === 'change') { if (!store.changeAlarm(id, due, repeat)) throw new Error('That alarm is not waiting.'); }
+        else store.schedule('alarm', 'alarm', due, repeat);
       } else throw new Error('Unknown change.');
       toPages('alarms_changed', {});
       return json(response, 200, { alarms: alarmScreen() });
