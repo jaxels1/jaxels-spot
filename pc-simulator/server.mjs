@@ -41,6 +41,7 @@ import { listReply, routineCommand, sayStep, taughtReply, withRoutine } from './
 import { calendarLine, calendarView, glanceCalendar, glanceCommand, glanceHome, glanceRadar, glanceTile, glanceToggle, glanceWeather, weatherLine } from './lib/glance.mjs';
 import { createAirplay } from './lib/airplay.mjs';
 import { createMdns } from './lib/mdns.mjs';
+import { createEsphome } from './lib/esphome.mjs';
 import { Readable } from 'node:stream';
 import { nextDue, readSnooze, repeatDays, tidyRepeat } from './lib/alarms.mjs';
 import { findCamera, findHomeAssistant, homeAsk, homeCall, homeKind, homeReady, homeTest, sendCamera } from './lib/home-assistant.mjs';
@@ -181,7 +182,7 @@ const toPages = (type, data) => {
   if (type === 'spotify' && data?.action === 'play' && airplay?.now()) void airplay.release();
   for (const s of sessions.values()) send(s, type, data);
   // Home Assistant's Next alarm (lib/ha-mqtt.mjs) follows alarms set, cancelled or rung, not only every 15 s.
-  if (type === 'alarms_changed' || type === 'alarm') setTimeout(() => { try { haMqtt.changed(); } catch {} }, 0);
+  if (type === 'alarms_changed' || type === 'alarm') setTimeout(() => { try { haMqtt.changed(); esphome.changed(); } catch {} }, 0);
 };
 // Spotify Connect: the Spot as a speaker in the Spotify app (lib/spotify.mjs; only where librespot is, the Spot).
 let spotify = null, airplay = null;
@@ -304,11 +305,14 @@ async function todoScreen(config, name) {
 }
 const photoStore = createPhotoStore(directory);
 let glanceNow = 'face';
+// For Home Assistant (MQTT and ESPHome): whether the alarms are on (none set counts as on), and the next one to ring.
+const alarmsOnNow = () => !store.alarms().some((item) => item.kind === 'alarm' && !item.fired) || store.alarms().some((item) => item.kind === 'alarm' && !item.fired && !item.off);
+const nextAlarmAt = () => store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && !item.off && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null;
+const saveFromHome = (patch) => { const settings = store.save(patch); toPages('settings', { bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity }); };
 const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAXELS_VERSION || '', config: () => store.config, log: (text) => toPages('log', { text }),
-  save(patch) { const settings = store.save(patch); toPages('settings', { bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity }); },
+  save: saveFromHome,
   state: () => ({ volume: knownVolume, glance: glanceNow, playing: nowPlaying?.track ? { title: nowPlaying.track.title, artist: nowPlaying.track.artist } : null,
-    alarmsOn: !store.alarms().some((item) => item.kind === 'alarm' && !item.fired) || store.alarms().some((item) => item.kind === 'alarm' && !item.fired && !item.off),
-    nextAlarm: store.alarms().filter((item) => item.kind === 'alarm' && !item.fired && !item.off && item.due > Date.now()).map((item) => item.due).sort((a, b) => a - b)[0] || null,
+    alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(),
     // The launcher's updater writes what it found beside the brain's data folder (Updater.java, update.json).
     latest: (() => { try { return String(JSON.parse(readFileSync(resolve(directory, '..', 'update.json'), 'utf8')).latest || ''); } catch { return ''; } })() }),
   act(kind, value) {
@@ -321,6 +325,84 @@ const haMqtt = createHaMqtt({ id: airplay.id || 'spot', version: process.env.JAX
     else if (kind === 'alarms') { store.setAlarmsOn(null, value); toPages('alarms_changed', {}); }
   } });
 haMqtt.apply();
+// jaxels as an ESPHome device (lib/esphome.mjs), when turned on in Settings, Home Assistant: Home Assistant finds it on
+// the Wi-Fi by itself (Bonjour, _esphomelib._tcp) and asks for the key shown there. Announcements (Home Assistant's
+// assist_satellite.announce and media announcements) are fetched here and played on the Spot's page over the music;
+// Home Assistant hears back once the page has played them.
+const announcing = new Map(); // id -> done(heard)
+const homeTimers = new Map(); // Home Assistant's timer id -> the jaxels timer standing for it
+let announceCount = 0, mutedFrom = null;
+const espName = `jaxels-${String(airplay.id || '000000').slice(-6).toLowerCase()}`, espMac = String(airplay.id || '020000000000').match(/../g).join(':').toUpperCase();
+const esphomePort = Number(process.env.JAXELS_ESPHOME_PORT) || 6053;
+const esphomeMdns = lan && !process.env.JAXELS_NO_MDNS ? createMdns({ address: lanAddress, log: (text) => toPages('log', { text }) }) : null;
+async function announceFromHome({ url, text }) {
+  if (![...sessions.values()].some((s) => s.local)) return false; // the Spot's own screen, not a phone's settings page
+  let data = '', mime = '';
+  if (/^https?:\/\//i.test(url || '')) {
+    try {
+      const answer = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+      const bytes = Buffer.from(await answer.arrayBuffer());
+      if (answer.ok && bytes.length && bytes.length <= 6_000_000) { data = bytes.toString('base64'); mime = (answer.headers.get('content-type') || 'audio/mpeg').split(';')[0]; }
+    } catch (error) { toPages('log', { text: `ESPHome · the announcement could not be fetched: ${error.message}` }); }
+  }
+  if (!data && !text) return false;
+  const id = ++announceCount;
+  const heard = new Promise((done) => { announcing.set(id, done); setTimeout(() => done(false), 180_000); });
+  toPages('announce', { id, text: String(text || '').slice(0, 200), data, mime, quiet: Boolean(data && !text) });
+  esphome.changed();
+  const result = await heard;
+  announcing.delete(id); esphome.changed();
+  return result;
+}
+const esphome = createEsphome({ port: esphomePort, host: lan ? '0.0.0.0' : '127.0.0.1', log: (text) => toPages('log', { text }),
+  config: () => ({ on: store.config.esphome?.on === true, key: store.config.esphome?.encryption || '', name: espName, mac: espMac,
+    friendlyName: store.config.spotify?.name || 'Jaxels', version: process.env.JAXELS_VERSION || '' }),
+  state: () => ({ volume: mutedFrom ?? knownVolume, muted: mutedFrom !== null, alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(), bedtime: store.config.bedtime?.on === true,
+    media: announcing.size ? 'announcing' : nowPlaying?.track ? (nowPlaying.playing ? 'playing' : 'paused') : 'idle' }),
+  act(kind, value) {
+    if (kind === 'volume') { mutedFrom = null; knownVolume = value; toPages('device', { volume: value, show: true }); }
+    else if (kind === 'mute') {
+      if (value && mutedFrom === null) { mutedFrom = knownVolume; toPages('device', { volume: 0, show: true }); }
+      else if (!value && mutedFrom !== null) { knownVolume = mutedFrom; mutedFrom = null; toPages('device', { volume: knownVolume, show: true }); }
+    } else if (kind === 'switch' && value.id === 'alarms') { store.setAlarmsOn(null, value.on); toPages('alarms_changed', {}); }
+    else if (kind === 'switch' && value.id === 'bedtime') { saveFromHome({ bedtime: { ...store.config.bedtime, on: value.on } }); haMqtt.changed(); }
+    else if (kind === 'button') {
+      if (value === 'stop_alarm') toPages('ring', { stop: 'Home Assistant' });
+      else toPages('device', { bedtime: value === 'goodnight' ? 'night' : 'morning' });
+    } else if (kind === 'announce') return announceFromHome(value);
+    else if (kind === 'media') {
+      if (value.command === 'url' && value.announcement) return announceFromHome({ url: value.url });
+      if (value.command === 'url') {
+        const id = `^${++castCount}`, title = decodeURIComponent(String(value.url).split(/[?#]/)[0].split('/').pop() || '').replace(/\.\w{2,4}$/, '').slice(0, 80) || 'Home Assistant';
+        casts.set(id, { uri: value.url, title, artist: 'Home Assistant' }); if (casts.size > 20) casts.delete(casts.keys().next().value);
+        toPages('music', { action: 'play', tracks: [{ id, title, artist: 'Home Assistant', seconds: 0, source: 'cast' }] });
+      } else if (value.command === 'toggle') toPages('music', { action: nowPlaying?.playing ? 'pause' : 'resume' });
+      else toPages('music', { action: value.command === 'play' ? 'resume' : value.command });
+    } else if (kind === 'timer') {
+      // A timer set through Home Assistant's Assist on this Spot is kept as a jaxels timer: it shows, rings and stops
+      // like any other. Paused, it is taken away and set again when it resumes; finished, jaxels' own copy rings.
+      const mine = homeTimers.get(value.id);
+      if (value.event === 'finished') { homeTimers.delete(value.id); return; }
+      if (mine) { store.removeAlarm(mine); homeTimers.delete(value.id); }
+      if ((value.event === 'started' || (value.event === 'updated' && value.active)) && value.left > 0) {
+        const item = store.schedule('timer', value.name || 'Home Assistant timer', Date.now() + value.left * 1000);
+        homeTimers.set(value.id, item.id);
+        if (homeTimers.size > 50) homeTimers.delete(homeTimers.keys().next().value);
+      }
+      toPages('alarms_changed', {});
+    }
+  } });
+function applyEsphome() {
+  esphome.apply();
+  const on = store.config.esphome?.on === true;
+  if (!esphomeMdns) return;
+  if (!on) return esphomeMdns.stop();
+  esphomeMdns.start({ instance: espName, type: '_esphomelib._tcp', host: espName, port: esphomePort,
+    txt: [`friendly_name=${store.config.spotify?.name || 'Jaxels'}`, `version=2025.12.0`, `mac=${espMac.replace(/:/g, '').toLowerCase()}`, 'platform=ESP32', 'board=echo-spot',
+      'network=wifi', 'api_encryption=Noise_NNpsk0_25519_ChaChaPoly_SHA256', 'project_name=jaxels.spot', `project_version=${process.env.JAXELS_VERSION || ''}`] });
+}
+applyEsphome();
+setInterval(() => esphome.changed(), 5000).unref();
 /** What was cast: its sound or cover, passed through from where it is (with seeking). */
 async function relayCast(kind, id, request, response) {
   const item = casts.get(id), url = kind === 'art' ? item?.art : item?.uri;
@@ -568,6 +650,30 @@ async function turn(session, input) {
   const voiced = input.speak !== false && saved.tts.service !== 'off';
   // A page whose device has no system voice (the Spot: LineageOS ships no text-to-speech engine) asks for Gemini's.
   // The second wake word can use the other assistant (lib/wake-words.mjs): the home server, or the cloud.
+  // Or Home Assistant's own Assist, with the Spot as its voice satellite (lib/esphome.mjs): Home Assistant hears it,
+  // answers and speaks; jaxels shows the words and plays the answer.
+  if (input.assistant === 'home' && input.audio && esphome.satellite) return homeAssist();
+  async function homeAssist() {
+    try {
+      emit('state', { state: 'listening' });
+      const result = await esphome.assist({ pcm: Buffer.from(String(input.audio), 'base64'), conversationId: session.homeConversation || '', signal,
+        onEvent: (name, data) => { if (name === 'stt_vad_end') emit('state', { state: 'thinking' }); if (name === 'tts_end') emit('log', { text: `Home Assistant Assist · answer at ${data.url || 'no link'}` }); } });
+      session.homeConversation = result.conversationId;
+      metric('Home Assistant Assist');
+      if (!result.heard) return emit('done', { quiet: true });
+      emit('transcript', { text: result.heard, side: 'user' });
+      if (result.reply) emit('delta', { text: result.reply });
+      let spoken = false;
+      if (voiced && /^https?:\/\//i.test(result.url)) {
+        try {
+          const answer = await fetch(result.url, { signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) }), bytes = Buffer.from(await answer.arrayBuffer());
+          if (answer.ok && bytes.length && bytes.length <= 6_000_000) { emit('audio', { data: bytes.toString('base64'), mime: (answer.headers.get('content-type') || 'audio/mpeg').split(';')[0], text: result.reply }); spoken = true; }
+        } catch (error) { emit('log', { text: `Home Assistant Assist · its answer could not be fetched: ${message(error)}` }); }
+      }
+      if (!spoken && voiced && result.reply) emit('speak', { text: result.reply });
+      emit('done', { followUp: false });
+    } catch (error) { emit('error', { message: `Home Assistant Assist · ${message(error)}` }); }
+  }
   if (['local', 'cloud'].includes(input.assistant) && saved.homeServer?.url) saved = { ...saved, homeServer: { ...saved.homeServer, use: input.assistant } };
   const asked = input.voice === 'gemini' && saved.tts.service === 'browser' && saved.providers.gemini.key
     ? { ...saved, tts: { ...saved.tts, service: 'gemini', model: '', voice: '', key: '' } } : saved;
@@ -1142,7 +1248,7 @@ async function api(request, response, url) {
     });
     return;
   }
-  if (action === 'GET /api/state') return json(response, 200, { setup: setupState(store.config), settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), sounds: store.sounds(), internet: internet.status(), spotify: { available: spotify.available(), now: spotify.now() }, airplay: { on: Boolean(airplay.port), now: airplay.now() }, mqtt: { connected: haMqtt.connected }, wakeWords: Object.fromEntries(Object.entries(WAKE_WORDS).map(([word, about]) => [word, { name: about.name }])) });
+  if (action === 'GET /api/state') return json(response, 200, { setup: setupState(store.config), settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), sounds: store.sounds(), internet: internet.status(), spotify: { available: spotify.available(), now: spotify.now() }, airplay: { on: Boolean(airplay.port), now: airplay.now() }, mqtt: { connected: haMqtt.connected }, esphome: { connected: esphome.connected, satellite: esphome.satellite }, wakeWords: Object.fromEntries(Object.entries(WAKE_WORDS).map(([word, about]) => [word, { name: about.name }])) });
   if (action === 'GET /api/alarm-sound') {
     const sound = store.sound(url.searchParams.get('kind') || 'alarm');
     if (!sound) return json(response, 404, { error: 'No custom alarm sound.' });
@@ -1165,7 +1271,7 @@ async function api(request, response, url) {
     const input = action === 'POST /api/setup' ? setupPatch(store.config, asked) : asked;
     const settings = store.save(input);
     if (JSON.stringify(store.config.internet) !== before) void internet.changed();
-    spotify.apply(); airplay.apply(); haMqtt.apply(); sip.apply(); if (process.env.JAXELS_PREFLIGHT !== '1') snapcast.apply();
+    spotify.apply(); airplay.apply(); haMqtt.apply(); applyEsphome(); sip.apply(); if (process.env.JAXELS_PREFLIGHT !== '1') snapcast.apply();
     toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey, bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity, language: settings.language, wakeWords: settings.wakeWords, photos: store.publicConfig().photos, look: settings.look, soundPack: settings.soundPack, voiceLevel: settings.voiceLevel });
     // Baby monitor turned off: whoever listens is let go.
     if (!settings.monitor?.on && monitorListeners.size) { for (const listener of monitorListeners) listener.end(); monitorListeners.clear(); toPages('monitor', { listeners: 0 }); }
@@ -1360,9 +1466,10 @@ async function api(request, response, url) {
   if (action === 'POST /api/music/state') {
     const track = input.track && typeof input.track === 'object' ? { id: string(input.track.id, 48), title: string(input.track.title, 120), artist: string(input.track.artist, 80) } : null;
     nowPlaying = track ? { track, playing: input.playing === true, position: Number(input.position) || 0, duration: Number(input.length) || 0, at: Date.now() } : null;
-    dlna.changed(); haMqtt.changed();
+    dlna.changed(); haMqtt.changed(); esphome.changed();
     return json(response, 200, {});
   }
+  if (action === 'POST /api/announced') { announcing.get(Number(input.id))?.(input.heard !== false); return json(response, 200, {}); }
   if (action === 'POST /api/music/more') return json(response, 200, { tracks: isStreamId(input.id) || isElsewhere(input.id) ? [] : await moreMusic(store.config, string(input.id, 16)) });
   if (action === 'POST /api/music/prepare') { if (!isStreamId(input.id) && !isElsewhere(input.id)) await prepareMusic(store.config, string(input.id, 16)); return json(response, 200, {}); }
   if (action === 'POST /api/alarm') {

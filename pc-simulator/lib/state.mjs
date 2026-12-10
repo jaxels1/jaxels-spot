@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { builtins, clamp, expressionName } from '../public/eye-dsl.mjs';
@@ -68,6 +69,9 @@ export const defaults = {
   wakeWords: { words: [], second: 'same' },
   // Home Assistant over MQTT (lib/ha-mqtt.mjs): the broker Home Assistant uses, as mqtt://host:1883 (key: its password).
   mqtt: { url: '', username: '', key: '' },
+  // jaxels as an ESPHome device (lib/esphome.mjs): Home Assistant finds it by itself. encryption: its key (base64 of 32
+  // bytes), made when it is first turned on and shown in Settings, since Home Assistant asks for it.
+  esphome: { on: false, encryption: '' },
   // The home server (see lib/home-server.mjs): cloud, never used for the assistant; local, always. auto, the older
   // default (the cloud, with the home server as its voice and backup), is still understood.
   homeServer: { use: 'cloud', url: '', chatModel: 'granite4:tiny-h', speechModel: 'Systran/faster-whisper-base.en', voice: 'speaches-ai/piper-en_US-ryan-medium' },
@@ -205,8 +209,11 @@ export function openStore(directory) {
       if (!['auto', 'c', 'f'].includes(next.weather.units)) next.weather.units = config.weather?.units || 'auto';
       for (const kind of ['alarm', 'timer']) { const n = Math.round(Number(next.ring[kind])); next.ring[kind] = n >= 10 && n <= 100 ? n : 0; }
       next.mqtt.url = string(next.mqtt.url, 200).trim();
+      next.esphome.on = next.esphome.on === true;
+      if (!/^[A-Za-z0-9+/]{43}=$/.test(next.esphome.encryption)) next.esphome.encryption = config.esphome?.encryption || '';
+      if (input?.esphome?.newKey === true || (next.esphome.on && !next.esphome.encryption)) next.esphome.encryption = randomBytes(32).toString('base64');
       next.wakeWords.words = [...new Set(next.wakeWords.words.filter((word) => typeof word === 'string' && /^[a-z_0-9]{2,20}$/.test(word)))].slice(0, 2);
-      if (!['same', 'local', 'cloud'].includes(next.wakeWords.second)) next.wakeWords.second = 'same';
+      if (!['same', 'local', 'cloud', 'home'].includes(next.wakeWords.second)) next.wakeWords.second = 'same';
       next.lists = cleanLists(next.lists);
       next.routines = next.routines.filter((r) => record(r) && Array.isArray(r.steps))
         .map((r) => ({ phrase: string(r.phrase, 60).toLowerCase(), steps: r.steps.map((step) => string(step, 200)).filter(Boolean).slice(0, 8) }))

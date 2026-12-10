@@ -615,7 +615,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     if ($('sound-pack').options.length < 2) for (const [key, about] of Object.entries(SOUND_PACKS)) $('sound-pack').add(new Option(about.name, key));
     $('sound-pack').value = c.soundPack || 'jaxels'; $('voice-level').value = c.voiceLevel || 100;
     $('pop-gate').checked = c.popGate; $('wake-needs-hey').checked = c.wakeNeedsHey; $('stop-word').checked = c.stopWord !== false; $('follow-up').value = c.followUp;
-    $('wake-sensitivity').value = c.wakeSensitivity || 'normal'; showBedtime(); showWeather(); showMqtt(); showMonitor(); showHome(); $('morning-briefing').checked = c.morning?.briefing !== false; showSpotify();
+    $('wake-sensitivity').value = c.wakeSensitivity || 'normal'; showBedtime(); showWeather(); showMqtt(); showEsphome(); showMonitor(); showHome(); $('morning-briefing').checked = c.morning?.briefing !== false; showSpotify();
     $('player-style').value = c.player.style; $('player-reactive').checked = c.player.reactive; showPlayerSetting();
     showAnimationSetting(); creativeToggle.disabled = false;
     showSounds();
@@ -648,6 +648,26 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     note('Connecting…', false, 'mqtt-result');
     await mqttStatus();
   }, 'mqtt-result');
+  // The same speaker as an ESPHome device (lib/esphome.mjs). The key is shown, since Home Assistant asks for it.
+  function showEsphome() {
+    const e = state.settings?.esphome;
+    if (!e) return;
+    $('esphome-on').checked = e.on === true; $('esphome-key').value = e.on ? e.encryption || '' : '';
+    $('esphome-copy').hidden = $('esphome-new-key').hidden = !e.on;
+  }
+  $('esphome-form').onsubmit = (event) => event.preventDefault();
+  $('esphome-on').onchange = async () => {
+    await save({ esphome: { on: $('esphome-on').checked } }); showEsphome();
+    note($('esphome-on').checked ? 'On. In Home Assistant: Settings, Devices: it shows up under Discovered; give it the key below.' : 'Off. Home Assistant shows it as unavailable; delete the device there to remove it.', false, 'esphome-result');
+  };
+  $('esphome-copy').onclick = async () => {
+    try { await navigator.clipboard.writeText($('esphome-key').value); note('Copied.', false, 'esphome-result'); }
+    catch { $('esphome-key').select(); note('Select the key and copy it.', false, 'esphome-result'); }
+  };
+  $('esphome-new-key').onclick = async () => {
+    await save({ esphome: { on: true, newKey: true } }); showEsphome();
+    note('New key. Home Assistant needs it too: it will ask for it again.', false, 'esphome-result');
+  };
   $('mqtt-clear').addEventListener('click', async () => {
     await save({ mqtt: { url: '', username: '', clearKey: true } }); showMqtt(); note('Removed. Home Assistant shows it as unavailable; delete the device there to remove it.', false, 'mqtt-result');
   });

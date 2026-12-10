@@ -839,7 +839,15 @@ function receive(event) {
     case 'photos': if (!remote) { photosAsked = data.show === true; if (!photosAsked) photoFrame?.hide(); lastInteraction = performance.now(); updateFace(true); } break;
     case 'glance': if (!remote) { if (data.kind) void glance?.open(data.kind, { list: data.list, view: data.view }); else glance?.close(); } break;
     // Home Assistant's Announce (lib/ha-mqtt.mjs): the chime, then the words in jaxels' voice.
-    case 'announce': if (!remote && data.text) { wake(); bedtime?.tick(); void audio.announceSound().catch(() => {}); audio.enqueue({ text: String(data.text).slice(0, 200) }); note(`Announcement · ${data.text}`); log('Announcement from Home Assistant'); } break;
+    // From the ESPHome device (lib/esphome.mjs) it may come as Home Assistant's own recording (data), and the brain is
+    // told once it has been heard (id), which Home Assistant waits for.
+    case 'announce': if (!remote && (data.text || data.data)) {
+      wake(); bedtime?.tick(); void audio.announceSound().catch(() => {});
+      const heard = data.id ? (offset) => { if (offset === Infinity) void api('announced', { id: data.id }).catch(() => {}); } : undefined;
+      audio.enqueue({ text: String(data.text || '').slice(0, 200), ...(data.data ? { data: data.data, mime: data.mime || 'audio/mpeg' } : {}), onProgress: heard });
+      if (data.text) note(`Announcement · ${data.text}`);
+      log('Announcement from Home Assistant');
+    } break;
     case 'error': powerAfterReply = ''; resetPerformance(); searches.clear(); currentTurn = ''; note(data.message, true); log(data.message); setMode('idle');
       if (baseMode !== 'muted') sendShell('gesture', { gesture: 'droop', strength: .5, duration_ms: 1200, source: 'auto' });
       if (data.title && spot && !remote) sendShell('notice', { text: data.title, subtitle: data.hint, ms: 6000 });

@@ -368,6 +368,15 @@
             <div class="actions span-2"><button class="primary" type="submit">Save and connect</button><button id="mqtt-clear" type="button" class="secondary">Remove</button></div>
             <p id="mqtt-result" class="span-2 field-note" role="status"></p>
           </form>
+          <!-- jaxels as an ESPHome device (lib/esphome.mjs): no broker needed. -->
+          <form id="esphome-form" class="form-grid">
+            <h4 class="span-2">Or as an ESPHome device</h4>
+            <label class="check span-2"><input id="esphome-on" type="checkbox"> Show this speaker to Home Assistant as an ESPHome device</label>
+            <label class="span-2">Encryption key<input id="esphome-key" readonly autocomplete="off" spellcheck="false" placeholder="Made when you turn it on"></label>
+            <p class="span-2 field-note">No broker needed: Home Assistant finds it on the Wi-Fi by itself (Settings, Devices, Discovered) and asks for this key. It gets the speaker, with announcements over the music, the Alarms and Bedtime switches, Stop alarm, Goodnight and Good morning, and the next alarm.</p>
+            <div class="actions span-2"><button id="esphome-copy" type="button" class="secondary">Copy key</button><button id="esphome-new-key" type="button" class="secondary">New key</button></div>
+            <p id="esphome-result" class="span-2 field-note" role="status"></p>
+          </form>
         </section>
 
         <section class="setting" aria-labelledby="check-title">
@@ -437,7 +446,7 @@
           <label class="check"><input id="stop-word" type="checkbox"> “Stop” with no wake word while an alarm or timer rings</label>
           <label>Wake word on the Spot<select id="wake-word-1"><option value="">Hey Computer (as above)</option></select></label>
           <label>A second wake word, heard at the same time<select id="wake-word-2"><option value="">None</option></select></label>
-          <label>The second word asks<select id="wake-second"><option value="same">The same assistant</option><option value="local">The home server (Local)</option><option value="cloud">The cloud</option></select></label>
+          <label>The second word asks<select id="wake-second"><option value="same">The same assistant</option><option value="local">The home server (Local)</option><option value="cloud">The cloud</option><option value="home">Home Assistant (Assist)</option></select></label>
           <label>Wake word sensitivity<select id="wake-sensitivity"><option value="low">Low: fewer false wakes (TV, videos)</option><option value="normal">Normal</option><option value="high">High: hears you from farther away</option></select></label>
           <label>Voice activity threshold<input id="vad" type="number" min="0.005" max="0.16" step="0.001"></label>
           <label class="span-2">Vosk model folder<input id="vosk-model" placeholder="Absolute path to an extracted Vosk model"></label>
