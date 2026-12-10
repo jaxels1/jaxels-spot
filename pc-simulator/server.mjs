@@ -33,6 +33,8 @@ import { WAKE_WORDS, stripWake, wakeHeardFor } from './lib/wake-words.mjs';
 import { THEMES, lookCommand } from './public/look.mjs';
 import { callCommand, createSip } from './lib/sip.mjs';
 import { createDashboardProxy, dashboardCommand } from './lib/dashboard.mjs';
+import { createSnapcast } from './lib/snapcast.mjs';
+import { createElsewhere, elsewhereCommand } from './lib/elsewhere.mjs';
 import { createPhotoStore, framePhotos, immichPhoto, photosCommand } from './lib/photos.mjs';
 import { applyTodo, homeTodo, homeTodoApply, homeTodoItems, tickTodo, todoCommand } from './lib/todo.mjs';
 import { listReply, routineCommand, sayStep, taughtReply, withRoutine } from './lib/routines.mjs';
@@ -249,6 +251,9 @@ const dashboardPath = (name) => {
   const found = word ? list.find((d) => d.name.toLowerCase() === word) : list[0];
   return (found?.path || (word ? word.replace(/\s+/g, '-') : 'lovelace/0')).replace(/^\/+/, '');
 };
+// Replies on another speaker (lib/elsewhere.mjs): through Home Assistant, from this Spot's Wi-Fi address.
+const elsewhere = createElsewhere({ call: (path, options = {}) => haCall(store.config)(path, options), base: () => `http://${process.env.JAXELS_REPLY_HOST || lanAddress()}:${port}`,
+  log: (text) => toPages('log', { text }) });
 const bonjour = lan && !process.env.JAXELS_NO_MDNS ? createMdns({ address: lanAddress, log: (text) => toPages('log', { text }) }) : null;
 airplay = createAirplay({ dataDir: directory, config: () => store.config, host: lan ? '0.0.0.0' : '127.0.0.1', port: Number(process.env.JAXELS_AIRPLAY_PORT) || 5000,
   mdns: bonjour, toPages, log: (text) => toPages('log', { text }),
@@ -256,6 +261,24 @@ airplay = createAirplay({ dataDir: directory, config: () => store.config, host: 
   // The checks stand in for the phone's remote-control service, which is otherwise found through Bonjour.
   lookupDacp: process.env.JAXELS_AIRPLAY_DACP ? async () => Number(process.env.JAXELS_AIRPLAY_DACP) : null });
 airplay.apply();
+// Snapcast (lib/snapcast.mjs): the Spot as one more speaker of a Snapcast server. Its decoded chunks go to the page
+// that listens at /api/snapcast/stream, each with the time it should be heard (public/snapcast.mjs plays them then).
+let snapListener = null;
+const snapcast = createSnapcast({ config: () => store.config.snapcast, name: String(store.config.spotify?.name || 'Jaxels').slice(0, 40),
+  id: (airplay.id || '020000000000').toLowerCase().match(/../g).join(':'), version: process.env.JAXELS_VERSION || '0',
+  log: (text) => toPages('log', { text }),
+  onChunk({ at, rate, channels, samples }) {
+    if (!snapListener) return;
+    const s = snapcast.state(), head = Buffer.alloc(20);
+    head.writeDoubleLE(at, 0); head.writeUInt32LE(rate, 8); head.writeUInt16LE(channels, 12); head.writeUInt8(Math.min(100, Math.max(0, s.volume)), 14); head.writeUInt8(s.muted ? 1 : 0, 15);
+    head.writeUInt32LE(samples.byteLength, 16);
+    snapListener.write(Buffer.concat([head, Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength)]));
+  },
+  onState(s) {
+    if (s.playing) toPages('snapcast', { action: 'play', track: { id: '~snapcast', title: 'Snapcast', artist: s.server.replace(/:1704$/, '') }, playing: true, position: 0 });
+    else toPages('snapcast', { action: 'stop' });
+  } });
+if (process.env.JAXELS_PREFLIGHT !== '1') snapcast.apply();
 // jaxels as a Home Assistant device over MQTT (lib/ha-mqtt.mjs), when a broker is set in Settings.
 // Lists (lib/todo.mjs): Home Assistant's to-do list of the same name when there is one, else the list kept here.
 const haCall = (config) => (path, options = {}) => homeCall(config.home, path, { ...options, signal: options.signal || AbortSignal.timeout(8000) });
@@ -569,6 +592,11 @@ async function turn(session, input) {
         return;
       }
       if (!heard) { heard = true; metric('First speech queued'); }
+      // Answering on another speaker (lib/elsewhere.mjs); if that fails, here.
+      if (result.audio && saved.replyOn && homeReady(saved.home)) {
+        try { await elsewhere.play(saved.replyOn, result.audio, signal); return; }
+        catch (error) { emit('log', { text: `Reply · ${saved.replyOn} · ${message(error)} · answering here` }); }
+      }
       if (result.audio) emit('audio', { ...result.audio, text: sentence }); else emit('speak', { text: sentence });
     });
   };
@@ -737,6 +765,16 @@ async function turn(session, input) {
       toPages('settings', { look: settings.look });
       quick.reply = quick.look.theme === 'ice' ? '[[joy]] Back to my own blue.' : `[[joy]] ${THEMES[quick.look.theme].name} it is.`;
     }
+    if (quick.answerOn) {
+      const where = quick.answerOn.where;
+      if (!where) { store.save({ replyOn: '' }); quick.reply = "[[joy]] I'll answer here."; }
+      else if (!homeReady(config.home)) quick.reply = '[[sad]] Connect Home Assistant in Settings first, with a token.';
+      else {
+        const found = await elsewhere.find(where).catch(() => null);
+        if (!found) quick.reply = `[[sad]] Home Assistant has no speaker called ${where}.`;
+        else { store.save({ replyOn: found.entity_id }); quick.reply = `[[joy]] I'll answer on ${found.attributes?.friendly_name || found.entity_id}.`; }
+      }
+    }
     if (quick.dash) {
       if (quick.dash.show && !dashboards.ready()) quick.reply = '[[sad]] Connect Home Assistant in Settings first, with a token.';
       else { toPages('dashboard', quick.dash.show ? { show: true, url: `http://localhost:${dashboards.port}/${dashboardPath(quick.dash.name)}` } : { show: false }); quick.reply = ''; }
@@ -853,8 +891,9 @@ async function turn(session, input) {
       const photos = photosCommand(plain(command));
       const calling = store.config.calls?.on ? callCommand(plain(command)) : null;
       const dash = dashboardCommand(plain(command));
+      const answerOn = elsewhereCommand(plain(command));
       const look = lookCommand(plain(command));
-      quick = (alarmStopped && { morning: 'alarm' }) || (routine && { routine }) || (todo && { todo }) || (photos && { photos }) || (look && { look }) || (calling && { calling }) || (dash && { dash }) || (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || sleepTimerCommand(command) || quickCommand(command, store.alarms()) || sleepCommand(command, sleepUntil > Date.now() && !playingNow()?.playing) || musicCommand(command, playingNow(), askedSong);
+      quick = (alarmStopped && { morning: 'alarm' }) || (routine && { routine }) || (todo && { todo }) || (photos && { photos }) || (look && { look }) || (calling && { calling }) || (dash && { dash }) || (answerOn && { answerOn }) || (moved && { steps: moved, reply: moved.reply }) || deviceCommand(command, { volume: volumeNow, pending }) || sleepTimerCommand(command) || quickCommand(command, store.alarms()) || sleepCommand(command, sleepUntil > Date.now() && !playingNow()?.playing) || musicCommand(command, playingNow(), askedSong);
       // "Snooze" just after an alarm rang (the wake word stopped it): it rings again in 9 minutes, or as many as said.
       const snoozeFor = !quick && lastRang && Date.now() - lastRang.at < 20 * 60_000 ? readSnooze(plain(command)) : 0;
       if (snoozeFor) quick = { snooze: { label: lastRang.label, minutes: snoozeFor } };
@@ -1118,7 +1157,7 @@ async function api(request, response, url) {
     const input = action === 'POST /api/setup' ? setupPatch(store.config, asked) : asked;
     const settings = store.save(input);
     if (JSON.stringify(store.config.internet) !== before) void internet.changed();
-    spotify.apply(); airplay.apply(); haMqtt.apply(); sip.apply();
+    spotify.apply(); airplay.apply(); haMqtt.apply(); sip.apply(); if (process.env.JAXELS_PREFLIGHT !== '1') snapcast.apply();
     toPages('settings', { player: settings.player, wakeNeedsHey: settings.wakeNeedsHey, bedtime: settings.bedtime, wakeSensitivity: settings.wakeSensitivity, language: settings.language, wakeWords: settings.wakeWords, photos: store.publicConfig().photos, look: settings.look, soundPack: settings.soundPack, voiceLevel: settings.voiceLevel });
     // Baby monitor turned off: whoever listens is let go.
     if (!settings.monitor?.on && monitorListeners.size) { for (const listener of monitorListeners) listener.end(); monitorListeners.clear(); toPages('monitor', { listeners: 0 }); }
@@ -1150,6 +1189,18 @@ async function api(request, response, url) {
   if (action === 'POST /api/airplay/hold') { const input = await body(request); return json(response, 200, { reached: await airplay.hold(input.hold === true) }); }
   if (action === 'POST /api/airplay/control') { const input = await body(request); return json(response, 200, { reached: await airplay.control(String(input.action || '')) }); }
   if (action === 'POST /api/airplay/stop') { await airplay.release(); return json(response, 200, {}); }
+  // Snapcast's sound, as timed chunks (lib/snapcast.mjs): the newest page to ask gets it.
+  if (action === 'GET /api/snapcast/stream') {
+    if (snapListener && snapListener !== response) snapListener.end();
+    snapListener = response;
+    response.writeHead(200, { ...headers, 'content-type': 'application/octet-stream', 'cache-control': 'no-store' });
+    response.flushHeaders?.();
+    response.on('close', () => { if (snapListener === response) snapListener = null; });
+    return;
+  }
+  if (action === 'GET /api/snapcast') return json(response, 200, snapcast.state());
+  if (action === 'POST /api/snapcast/hold') { const input = await body(request); snapcast.hold(input.hold === true); return json(response, 200, {}); }
+  if (action === 'POST /api/snapcast/stop') { snapcast.hold(true); toPages('snapcast', { action: 'stop' }); return json(response, 200, {}); }
   // Spotify's sound and the song's cover (lib/spotify.mjs).
   const fromSpotify = /^\/api\/music\/(audio|art)\/(@[A-Za-z0-9]{1,40})$/.exec(url.pathname);
   if (request.method === 'GET' && fromSpotify) return fromSpotify[1] === 'audio' ? spotify.listen(request, response, headers) : spotify.art(fromSpotify[2], response, headers);
@@ -1173,6 +1224,7 @@ async function api(request, response, url) {
   }
   // Calls (lib/sip.mjs): the state, and answer, hang up, mute or call from the screen or the phone.
   if (action === 'GET /api/calls') return json(response, 200, sip.state());
+  if (action === 'GET /api/reply-on') return json(response, 200, { players: homeReady(store.config.home) ? await elsewhere.players().catch(() => []) : [] });
   if (action === 'GET /api/dashboard') return json(response, 200, { ready: dashboards.ready(), url: `http://localhost:${dashboards.port}/${dashboardPath(url.searchParams.get('name'))}` });
   if (action === 'POST /api/calls') {
     const input = await body(request), what = string(input.action, 12);
@@ -1354,6 +1406,8 @@ const server = createServer(async (request, response) => {
     const remote = !loopback(request.socket.remoteAddress), path = (request.url || '').split('?')[0];
     // Casting apps on the Wi-Fi talk to the speaker part without pairing, as to any network speaker (lib/dlna.mjs).
     if (path.startsWith('/dlna/')) return await dlna.handle(request, response);
+    // A reply playing on another speaker fetches its sound here, by its random address (lib/elsewhere.mjs).
+    if (path.startsWith('/reply/') && elsewhere.handle(request, response, path)) return;
     if (remote && lan && path === '/pair' && request.method === 'GET') return pairPage(request, response, new URL(request.url, 'http://jaxels.invalid'));
     if (!paired(request)) {
       // A browser that has not paired yet is sent to the code page; anything else is refused.
@@ -1407,7 +1461,7 @@ server.listen(port, bindHost, () => {
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Stop the old simulator or set JAXELS_PORT.` : error.message); process.exit(1); });
 for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => {
   clearInterval(timers); clearInterval(keepAlive); clearInterval(warmer);
-  spotify.stop(); dlna.stop(); airplay.stop(); haMqtt.stop(); sip.stop(); dashboards.stop();
+  spotify.stop(); dlna.stop(); airplay.stop(); haMqtt.stop(); sip.stop(); dashboards.stop(); snapcast.stop();
   for (const session of sessions.values()) { clean(session); session.response.end(); }
   server.close(() => { store.close(); process.exit(0); });
   setTimeout(() => process.exit(0), 1500).unref();

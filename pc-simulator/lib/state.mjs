@@ -40,6 +40,10 @@ export const defaults = {
   // the Wi-Fi, and Drop In for jaxels with the same household key.
   // Home Assistant dashboards by name (lib/dashboard.mjs): [{ name, path }]; the first is "my dashboard".
   dashboards: [],
+  // Snapcast (lib/snapcast.mjs): this Spot as a speaker of a Snapcast server; server '' looks for one on the network.
+  snapcast: { on: false, server: '' },
+  // Replies on another speaker (lib/elsewhere.mjs): a Home Assistant media_player, or '' for this Spot.
+  replyOn: '',
   calls: { on: false, sip: { server: '', user: '', key: '' }, contacts: [], fromDevices: true, dropIn: false, household: { key: '' } },
   // jaxels' short built-in sounds (public/sound-packs.mjs).
   soundPack: 'jaxels',
@@ -178,6 +182,8 @@ export function openStore(directory) {
       next.voiceLevel = Math.round(Math.min(100, Math.max(20, Number(next.voiceLevel) || 100)));
       next.dashboards = (Array.isArray(next.dashboards) ? next.dashboards : []).slice(0, 8).map((d) => ({ name: String(d?.name || '').trim().slice(0, 40), path: String(d?.path || '').trim().replace(/^\/+/, '').slice(0, 120) }))
         .filter((d) => d.name && /^[\w./?=&-]+$/.test(d.path));
+      next.replyOn = /^media_player\.[a-z0-9_]{1,80}$/.test(String(next.replyOn || '')) ? next.replyOn : '';
+      next.snapcast = { on: next.snapcast?.on === true, server: /^[a-z0-9.-]{1,120}(?::\d{1,5})?$/i.test(String(next.snapcast?.server || '').trim()) ? String(next.snapcast.server).trim() : '' };
       next.calls.contacts = (Array.isArray(next.calls.contacts) ? next.calls.contacts : []).slice(0, 20).map((c) => ({
         name: String(c?.name || '').trim().slice(0, 40), to: String(c?.to || '').trim().slice(0, 120), help: c?.help === true })).filter((c) => c.name && c.to);
       for (const c of next.calls.contacts) if (!/^(?:sip:[^\s@]+@[\w.-]+(?::\d+)?|\+?[\d\s-]{3,20}|[\w.-]{1,40})$/i.test(c.to)) throw new Error(`"${c.to}" is not a phone number or a SIP address (sip:name@server).`);

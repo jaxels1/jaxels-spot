@@ -705,7 +705,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     if (!w) return;
     $('weather-place').value = w.place || ''; choose('weather-units', w.units || 'auto');
     $('calendar-links').value = (state.settings.calendars?.links || []).join(String.fromCharCode(10));
-    void showPhotos(); showLook(); void showCalls(); showDashboards();
+    void showPhotos(); showLook(); void showCalls(); showDashboards(); void showSnapcast(); void showReplyOn();
   }
   form('weather-form', async () => {
     await save({ weather: { place: value('weather-place'), units: chosen('weather-units') || 'auto' }, calendars: { links: $('calendar-links').value.split(/\s+/).filter(Boolean) } });
@@ -820,6 +820,22 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     $('spotify-on').checked = sp.on !== false; $('spotify-name').value = sp.name || '';
     $('airplay-on').checked = state.settings?.airplay?.on !== false;
   }
+  // Snapcast (lib/snapcast.mjs).
+  async function showSnapcast() {
+    const s = state.settings?.snapcast;
+    if (!s) return;
+    $('snapcast-on').checked = s.on; $('snapcast-server').value = s.server || '';
+    if (!s.on) return;
+    try {
+      const now = await api('snapcast');
+      $('snapcast-result').textContent = now.error || (now.connected ? `Connected to ${now.server}${now.codec ? ` (${now.codec})` : ''}${now.playing ? ', playing' : ''}.` : 'Connecting…');
+    } catch {}
+  }
+  form('snapcast-form', async () => {
+    await save({ snapcast: { on: $('snapcast-on').checked, server: value('snapcast-server') } });
+    note(state.settings.snapcast.on ? 'Looking for the server…' : 'Snapcast is off.', false, 'snapcast-result');
+    if (state.settings.snapcast.on) setTimeout(() => void showSnapcast(), 2500);
+  }, 'snapcast-result');
   form('spotify-form', async () => {
     await save({ spotify: { on: $('spotify-on').checked, name: value('spotify-name') || 'Jaxels' }, airplay: { on: $('airplay-on').checked } });
     showSpotify();
@@ -852,6 +868,19 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     const kept = state.settings.dashboards.length;
     note(kept === dashboards.length ? `${kept} dashboard${kept === 1 ? '' : 's'} saved.` : `${kept} of ${dashboards.length} saved; a line needs a name, “=” and an address part like energy or dashboard-kitchen/0.`, kept !== dashboards.length, 'dashboards-result');
   }, 'dashboards-result');
+  // Replies on another speaker: Home Assistant's media players, from GET /api/reply-on.
+  async function showReplyOn() {
+    const select = $('reply-on'), chosen = state.settings?.replyOn || '';
+    const players = await api('reply-on').then((answer) => answer.players || []).catch(() => []);
+    if (chosen && !players.some((p) => p.id === chosen)) players.push({ id: chosen, name: chosen });
+    select.replaceChildren(new Option('This Spot', ''), ...players.map((p) => new Option(p.name, p.id)));
+    select.value = chosen;
+  }
+  form('reply-on-form', async () => {
+    await save({ replyOn: $('reply-on').value });
+    await showReplyOn();
+    note(state.settings.replyOn ? `Answers go to ${$('reply-on').selectedOptions[0]?.text}.` : 'Answers are said here.', false, 'reply-on-result');
+  }, 'reply-on-result');
   form('home-form', async () => {
     const key = value('home-key');
     await save({ home: { url: value('home-url'), ...(key ? { key } : {}) } });

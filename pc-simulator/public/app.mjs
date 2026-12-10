@@ -20,6 +20,7 @@ import { localize, tr } from './i18n.mjs';
 import { createPhotoFrame } from './photos.mjs';
 import { createVideoScreen } from './video.mjs';
 import { createCallScreen } from './call.mjs';
+import { createSnapStream } from './snapcast.mjs';
 import { FONTS, THEMES } from './look.mjs';
 import { createSleepSounds } from './sleep-sounds.mjs';
 
@@ -339,7 +340,7 @@ const sleepSounds = remote ? null : createSleepSounds({ audio, log,
   level: () => (capture || alarmOn() ? .1 : played || audio.pending ? .3 : 1) });
 // Music (public/music.mjs) plays on the Spot's own page only, never on a paired phone. It is much quieter while jaxels
 // listens or rings, and quieter while it talks.
-music = new MusicPlayer({ api, log, note,
+music = new MusicPlayer({ api, log, note, snapcast: createSnapStream({ log }),
   level: () => audio.volume * (capture || alarmOn() ? .1 : played || audio.pending || currentTurn ? .25 : 1),
  });
 music.onState = () => syncWake();
@@ -873,6 +874,7 @@ function receive(event) {
       break;
     case 'spotify': if (!remote) music.spotify(data); break;
     case 'airplay': if (!remote) music.airplay(data); break;
+    case 'snapcast': if (!remote) music.snapcastEvent(data); break;
     case 'ring': ringer?.stop(data.stop || 'stopped'); break;
     case 'call': if (!remote) callScreen?.show(data); break;
     case 'dashboard':

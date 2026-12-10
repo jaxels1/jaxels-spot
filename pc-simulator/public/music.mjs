@@ -3,12 +3,12 @@
 // rings (duck), and tells jaxels what is playing, for "what's playing" and for pause, skip and stop.
 const DUCK_MS = 250;
 // Sources that play one endless stream the brain gets from elsewhere: Spotify Connect and AirPlay.
-const LIVE = new Set(['spotify', 'airplay']);
+const LIVE = new Set(['spotify', 'airplay', 'snapcast']);
 const live = (track) => LIVE.has(track?.source);
 
 export class MusicPlayer {
-  constructor({ api, log, note, level, onTrack = () => {} }) {
-    this.api = api; this.log = log; this.note = note; this.level = level; this.onTrack = onTrack;
+  constructor({ api, log, note, level, onTrack = () => {}, snapcast = null }) {
+    this.snapcast = snapcast; this.api = api; this.log = log; this.note = note; this.level = level; this.onTrack = onTrack;
     this.queue = []; this.index = -1; this.errors = 0; this.refilling = false; this.paused = false; this.repeat = false;
     this.element = null; this.ramp = 0; this.pausedAt = 0; this.retried = ''; this.handled = ''; this.retry = 0;
     this.onChange = () => {}; this.onProgress = () => {}; this.onState = () => {};
@@ -29,6 +29,8 @@ export class MusicPlayer {
    */
   spotify(event) { this.live({ ...event, source: 'spotify' }); }
   airplay(event) { this.live({ ...event, source: 'airplay' }); }
+  /** Snapcast (lib/snapcast.mjs, public/snapcast.mjs): the same, with its sound timed on the page. */
+  snapcastEvent(event) { this.live({ ...event, source: 'snapcast' }); }
   live({ action, track, playing, position, source }) {
     const now = this.track;
     if (action === 'stop') { if (now?.source === source) this.stop(false); return; }
@@ -54,6 +56,14 @@ export class MusicPlayer {
   }
   connect() {
     const element = this.element ??= this.create();
+    if (this.track.source === 'snapcast' && this.snapcast) {
+      this.snapcast.follow(element);
+      element.srcObject = this.snapcast.stream();
+      element.volume = this.level();
+      void element.play().catch((error) => this.failed(error));
+      return;
+    }
+    this.unhook(element);
     element.src = `/api/music/audio/${this.track.id}?at=${Date.now()}`;
     element.volume = this.level();
     void element.play().catch((error) => this.failed(error));
@@ -91,6 +101,7 @@ export class MusicPlayer {
     this.index++;
     if (!this.track) { this.stop(); return; }
     const element = this.element ??= this.create();
+    this.unhook(element);
     element.src = `/api/music/audio/${this.track.id}`;
     element.volume = this.level();
     void element.play().catch((error) => this.failed(error));
@@ -98,6 +109,9 @@ export class MusicPlayer {
     this.report();
     void this.refill();
   }
+
+  // A Snapcast stream gives way to a song's address (a stream object would win over it).
+  unhook(element) { if (element.srcObject) { element.srcObject = null; this.snapcast?.close(); } }
 
   create() {
     const element = new Audio();
@@ -168,7 +182,7 @@ export class MusicPlayer {
   /** Stops the music. A Spotify or AirPlay session ends too, unless it was the phone that stopped (tell false). */
   stop(tell = true) {
     if (tell && live(this.track)) void this.api(`${this.track.source}/stop`, {}).catch(() => {});
-    if (this.element) { this.element.pause(); this.element.removeAttribute('src'); this.element.load(); }
+    if (this.element) { this.element.pause(); this.unhook(this.element); this.element.removeAttribute('src'); this.element.load(); }
     this.queue = []; this.index = -1; this.paused = false; this.repeat = false;
     this.report();
   }

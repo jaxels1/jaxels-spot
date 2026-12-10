@@ -319,6 +319,15 @@
             <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
             <p id="spotify-result" class="span-2 field-note" role="status"></p>
           </form>
+          <!-- Snapcast (lib/snapcast.mjs): one more speaker of a Snapcast server, in step with the other rooms. -->
+          <form id="snapcast-form" class="form-grid">
+            <h4 class="span-2">Multi-room with Snapcast</h4>
+            <label class="check span-2"><input id="snapcast-on" type="checkbox"> Play along with a Snapcast server</label>
+            <label class="span-2">Server<input id="snapcast-server" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Found by itself; or an address like 192.168.1.5"></label>
+            <p class="span-2 field-note">This Spot plays whatever your Snapcast server plays, in step with its other speakers (Music Assistant can send to it). Its stream should use the flac or pcm codec. Volume and the delay of each speaker are set in Snapcast's own app; “pause” and “stop” here quiet this Spot only.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="snapcast-result" class="span-2 field-note" role="status"></p>
+          </form>
         </section>
 
         <section class="setting" aria-labelledby="home-title">
@@ -337,6 +346,14 @@
             <p class="span-2 field-note">Say “show my dashboard” for the first one (or Home Assistant's own overview when the list is empty), “show the kitchen dashboard” for another, and “close the dashboard” or tap × to go back to the eyes. It signs in with the token above.</p>
             <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
             <p id="dashboards-result" class="span-2 field-note" role="status"></p>
+          </form>
+          <!-- Replies on another speaker (lib/elsewhere.mjs). -->
+          <form id="reply-on-form" class="form-grid">
+            <h4 class="span-2">Answer on another speaker</h4>
+            <label class="span-2">Speaker<select id="reply-on"><option value="">This Spot</option></select></label>
+            <p class="span-2 field-note">jaxels still listens here, and answers through a speaker Home Assistant knows. You can also say “answer on the kitchen speaker” or “answer here”.</p>
+            <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
+            <p id="reply-on-result" class="span-2 field-note" role="status"></p>
           </form>
           <!-- jaxels as a device in Home Assistant (lib/ha-mqtt.mjs). -->
           <form id="mqtt-form" class="form-grid">
