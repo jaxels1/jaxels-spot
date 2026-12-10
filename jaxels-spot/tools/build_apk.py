@@ -115,7 +115,7 @@ def wake_parts(folder, build):
                 libs[Path(name).name] = z.read(name)
     if set(libs) != {'libonnxruntime.so', 'libonnxruntime4j_jni.so'}:
         fail(f'expected libonnxruntime.so and libonnxruntime4j_jni.so for {ABI}, found {sorted(libs)}')
-    models = {name: one(name).read_bytes() for name in ('melspectrogram.onnx', 'embedding_model.onnx', *WAKE_MODELS)}
+    models = {name: one(name).read_bytes() for name in ('melspectrogram.onnx', 'embedding_model.onnx', *WAKE_MODELS, 'stop.jxw')}
     notices = '\n'.join([
         '', '', f'---- Wake word: ONNX Runtime ({aar.stem}), openWakeWord models, {", ".join(WAKE_MODELS)} ----',
         'ONNX Runtime: Copyright Microsoft Corporation, MIT License, https://github.com/microsoft/onnxruntime',
@@ -126,7 +126,12 @@ def wake_parts(folder, build):
         'hey_friday.onnx, hey_house.onnx, wheatley.onnx, glados.onnx, marvin.onnx (marvin_v2): Home Assistant wake words',
         'community collection, Copyright (c) 2023 Florian Wartner, MIT License,',
         'https://github.com/fwartner/home-assistant-wakewords-collection',
-        'alexa.onnx (its alexa_v1): the same collection, Apache License 2.0 (its en/alexa/LICENSE and NOTICE)', ''])
+        'alexa.onnx (its alexa_v1): the same collection, Apache License 2.0 (its en/alexa/LICENSE and NOTICE)',
+        'stop.jxw ("stop" with no wake word): the weights of microWakeWord’s "stop" model (stop.tflite, release "stop"),',
+        'Copyright Kevin Ahrendt, Apache License 2.0, https://github.com/kahrendt/microWakeWord; rewritten as plain numbers',
+        'for StopWord.java, which also follows TensorFlow Lite’s micro audio frontend and integer kernels (Copyright The',
+        'TensorFlow Authors, Apache License 2.0, https://github.com/tensorflow/tensorflow) and KISS FFT in fixed point',
+        '(Copyright (c) 2003-2010 Mark Borgerding, BSD-3-Clause, https://github.com/mborgerding/kissfft).', ''])
     return jar, libs, models, notices
 
 

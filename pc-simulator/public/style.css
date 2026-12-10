@@ -565,6 +565,31 @@ html:not(.spot) .glance { inset: 9px; }
 .glance .g-todo i { flex: 0 0 22px; height: 22px; border-radius: 50%; border: 2px solid #5f8090; }
 .glance .g-todo.done i { background: #3f8f6a; border-color: #3f8f6a; }
 .glance .g-todo.done .g-what { color: #5f7580; text-decoration: line-through; }
+/* Alarms (glance alarms): the list, and changing one. */
+.glance .g-alarms { width: 76%; display: flex; flex-direction: column; gap: 2px; }
+.glance .g-alarm { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 5px 2px; border-bottom: 1px solid #132028; }
+.glance .g-alarm-time { border: 0; background: none; color: #e8f1f5; padding: 0; font: 600 34px var(--screen-font, system-ui), sans-serif; font-variant-numeric: tabular-nums; text-align: left; }
+.glance .g-alarm-time small, .glance .g-hour small { font-size: 15px; margin-left: 3px; color: #8fa9b5; font-weight: 500; }
+.glance .g-alarm-days { font-size: 14px; color: #8fa9b5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glance .g-skip, .glance .g-del { border: 0; border-radius: 999px; background: #14232b; color: #b8ccd5; min-height: 40px; font: 14px var(--screen-font, system-ui), sans-serif; padding: 0 12px; }
+.glance .g-del { width: 40px; padding: 0; font-size: 22px; }
+.glance .g-add { margin-top: 12px; width: 56px; height: 56px; border-radius: 50%; border: 0; background: #ffd27a; color: #16222a; font-size: 32px; line-height: 1; }
+.glance[data-kind="alarms"] > * { flex-shrink: 0; }
+.glance[data-kind="alarms"] .g-title { margin-bottom: 4px; }
+.glance .g-set { display: flex; align-items: center; gap: 10px; }
+.glance .g-spin { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.glance .g-spin b { font: 600 54px var(--screen-font, system-ui), sans-serif; font-variant-numeric: tabular-nums; color: #e8f1f5; min-width: 1.3em; text-align: center; line-height: 1; }
+.glance .g-spin button, .glance .g-ampm { border: 0; background: #14232b; color: #b8ccd5; width: 64px; height: 36px; border-radius: 12px; font-size: 15px; }
+.glance .g-ampm { height: 52px; color: #ffd27a; font: 600 18px var(--screen-font, system-ui), sans-serif; }
+.glance .g-colon { font: 600 54px var(--screen-font, system-ui), sans-serif; color: #5f8090; margin-top: -6px; }
+.glance .g-weekdays { display: flex; gap: 6px; margin-top: 10px; }
+.glance .g-weekdays button { width: 40px; height: 40px; border-radius: 50%; border: 0; background: #14232b; color: #8fa9b5; font: 15px var(--screen-font, system-ui), sans-serif; }
+.glance .g-weekdays button.on { background: #ffd27a; color: #16222a; font-weight: 600; }
+.glance .g-note { font-size: 13px; color: #6c8996; margin-top: 5px; line-height: 1.2; }
+.glance .g-edit-actions { display: flex; gap: 10px; margin-top: 10px; }
+.glance .g-edit-actions button { border: 0; border-radius: 999px; background: #14232b; color: #b8ccd5; min-height: 44px; padding: 0 18px; font: 16px var(--screen-font, system-ui), sans-serif; }
+.glance .g-edit-actions .primary { background: #ffd27a; color: #16222a; font-weight: 600; }
+.glance .g-edit-actions .danger { color: #ff9a8a; }
 /* Calendar: the week and the month. */
 .glance .g-week .g-split { margin-left: 0; margin-top: 6px; }
 .glance .g-week .g-event { padding: 3px 0; }

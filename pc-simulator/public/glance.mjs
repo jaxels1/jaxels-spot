@@ -8,9 +8,11 @@
 //   calendar  today and tomorrow, the next thing largest
 //   home      round tiles by area; a tap switches one
 //   todo      a to-do or shopping list (lib/todo.mjs); a tap ticks a thing off, or back
+//   alarms    the alarms waiting: a tap on one changes its time and days, Skip passes over the next ringing, × removes
+//             it, + adds one (server.mjs /api/glance/alarm)
 
 import { locale } from './i18n.mjs';
-export const ORDER = ['weather', 'radar', 'calendar', 'todo', 'home'];
+export const ORDER = ['weather', 'radar', 'calendar', 'alarms', 'todo', 'home'];
 const IDLE_MS = 60_000, FRAME_MS = 650, SIZE = 480;
 
 const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -82,6 +84,46 @@ export function todoMarkup(t) {
   const items = [...t.items.filter((item) => !item.done), ...t.items.filter((item) => item.done)].slice(0, 9);
   const rows = items.map((item) => `<button type="button" class="g-todo${item.done ? ' done' : ''}" data-text="${esc(item.text)}"><i aria-hidden="true"></i><span class="g-what">${esc(item.text)}</span></button>`).join('');
   return `<div class="g-title"${/list$/.test(title) ? '' : ' translate="no"'}>${esc(title)}</div>${rows ? `<div class="g-todos" data-list="${esc(t.list)}">${rows}</div>` : '<div class="g-empty">Nothing on this list</div>'}${t.items.length > items.length ? `<div class="g-more">and ${t.items.length - items.length} more</div>` : ''}`;
+}
+
+// Alarms: a time in the locale's own way, and its days ("Weekdays", "Mon, Wed", "Tomorrow").
+const twelveHour = () => /(?:AM|PM|am|pm)/.test(new Date(2000, 0, 1, 15).toLocaleTimeString(locale(), { hour: 'numeric' }));
+function alarmTime(hour, minute) {
+  const text = new Date(2000, 0, 1, hour, minute).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' });
+  const m = /^(.*?)\s*([AaPp]\.?\s?[Mm]\.?)$/.exec(text);
+  return m ? `${esc(m[1])}<small>${esc(m[2])}</small>` : esc(text);
+}
+const weekStart = () => /^en-US|^ja|^zh/.test(locale()) ? 0 : 1;
+const dayName = (day, style = 'short') => new Date(2026, 1, 1 + day).toLocaleDateString(locale(), { weekday: style }); // 1 Feb 2026 was a Sunday
+function alarmDays(a, now) {
+  const days = a.days || [];
+  if (days.length === 7) return 'Every day';
+  if (days.join() === '1,2,3,4,5') return 'Weekdays';
+  if (days.join() === '0,6') return 'Weekends';
+  const next = new Date(a.due), today = new Date(now); today.setHours(0, 0, 0, 0);
+  const inDays = Math.round((new Date(next).setHours(0, 0, 0, 0) - today) / 864e5);
+  const when = inDays === 0 ? 'Today' : inDays === 1 ? 'Tomorrow' : dayName(next.getDay());
+  if (!days.length) return when;
+  const order = [...days].sort((x, y) => ((x - weekStart() + 7) % 7) - ((y - weekStart() + 7) % 7));
+  return order.map((d) => dayName(d)).join(', ');
+}
+export function alarmsMarkup(list, now = new Date()) {
+  const rows = list.slice(0, 4).map((a) => `<div class="g-alarm"><button type="button" class="g-alarm-time" data-act="edit" data-id="${a.id}">${alarmTime(a.hour, a.minute)}</button>`
+    + `<span class="g-alarm-days">${esc(alarmDays(a, now))}</span>`
+    + (a.days?.length ? `<button type="button" class="g-skip" data-act="skip" data-id="${a.id}">Skip</button>` : '<span></span>')
+    + `<button type="button" class="g-del" data-act="remove" data-id="${a.id}" aria-label="Delete">×</button></div>`).join('');
+  return `<div class="g-title">Alarms</div>${rows ? `<div class="g-alarms">${rows}</div>` : '<div class="g-empty">No alarms</div>'}`
+    + `${list.length > 4 ? `<div class="g-more">and ${list.length - 4} more</div>` : ''}<button type="button" class="g-add" data-act="add" aria-label="New alarm">+</button>`;
+}
+export function alarmEditMarkup(e) {
+  const twelve = twelveHour(), shown = twelve ? (e.hour % 12 || 12) : String(e.hour).padStart(2, '0');
+  const chips = Array.from({ length: 7 }, (_, i) => (i + weekStart()) % 7).map((d) => `<button type="button" data-act="day" data-day="${d}" class="${e.days.has(d) ? 'on' : ''}" aria-pressed="${e.days.has(d)}" aria-label="${esc(dayName(d, 'long'))}">${esc(dayName(d, 'narrow'))}</button>`).join('');
+  return `<div class="g-title">${e.id ? 'Alarm' : 'New alarm'}</div><div class="g-set">`
+    + `<div class="g-spin"><button type="button" data-act="hour" data-step="1" aria-label="Later hour">▲</button><b class="g-hour">${shown}</b><button type="button" data-act="hour" data-step="-1" aria-label="Earlier hour">▼</button></div>`
+    + `<span class="g-colon">:</span><div class="g-spin"><button type="button" data-act="minute" data-step="5" aria-label="5 minutes later">▲</button><b class="g-minute">${String(e.minute).padStart(2, '0')}</b><button type="button" data-act="minute" data-step="-5" aria-label="5 minutes earlier">▼</button></div>`
+    + (twelve ? `<button type="button" class="g-ampm" data-act="ampm">${e.hour < 12 ? 'AM' : 'PM'}</button>` : '')
+    + `</div><div class="g-weekdays">${chips}</div><div class="g-note">${e.days.size ? 'Repeats on the days lit' : 'Once; light days to repeat'}</div>`
+    + `<div class="g-edit-actions">${e.id ? '<button type="button" class="danger" data-act="remove">Delete</button>' : ''}<button type="button" data-act="cancel">Cancel</button><button type="button" class="primary" data-act="save">Save</button></div>`;
 }
 
 // The next seven days: each day with something on it, its things under it.
@@ -169,7 +211,27 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
     show();
     loop = setInterval(() => { at = (at + 1) % layers.length; show(); }, FRAME_MS);
   }
-  let list = '', view = 'day';
+  let list = '', view = 'day', alarmList = [], editing = null;
+  const alarmsView = () => { element.innerHTML = editing ? alarmEditMarkup(editing) : alarmsMarkup(alarmList); };
+  async function alarmAct(button) {
+    const act = button.dataset.act, id = Number(button.dataset.id) || editing?.id || 0;
+    if (act === 'add') editing = { id: 0, hour: 7, minute: 0, days: new Set() };
+    else if (act === 'edit') { const a = alarmList.find((x) => x.id === id); if (a) editing = { id: a.id, hour: a.hour, minute: a.minute, days: new Set(a.days) }; }
+    else if (act === 'hour') editing.hour = (editing.hour + Number(button.dataset.step) + 24) % 24;
+    else if (act === 'minute') editing.minute = (Math.round(editing.minute / 5) * 5 + Number(button.dataset.step) + 60) % 60;
+    else if (act === 'ampm') editing.hour = (editing.hour + 12) % 24;
+    else if (act === 'day') { const d = Number(button.dataset.day); if (editing.days.has(d)) editing.days.delete(d); else editing.days.add(d); }
+    else if (act === 'cancel') editing = null;
+    else {
+      const body = act === 'save' ? { action: editing.id ? 'change' : 'add', id: editing.id, hour: editing.hour, minute: editing.minute, days: [...editing.days] } : { action: act, id };
+      button.disabled = true;
+      const done = await post('glance/alarm', body).catch((error) => ({ error: error.message }));
+      if (done.alarms) alarmList = done.alarms;
+      if (done.error) log(`Alarms · ${done.error}`); else editing = null;
+      log(`Alarms · ${act}`);
+    }
+    if (kind === 'alarms') alarmsView();
+  }
   async function open(which, options = {}) {
     if (!ORDER.includes(which)) return;
     if (which === 'todo') list = options.list ?? list;
@@ -182,11 +244,12 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
     let data;
     try { data = await fetchJson(which === 'todo' && list ? `glance/todo?list=${encodeURIComponent(list)}` : which === 'calendar' && view !== 'day' ? `glance/calendar?view=${view}` : `glance/${which}`); } catch (error) { data = { error: error.message }; }
     if (kind !== asked) return;
-    if (data.error) { element.innerHTML = `<div class="g-title">${esc({ weather: 'Weather', radar: 'Rain map', calendar: 'Calendar', home: 'Home', todo: 'Lists' }[which])}</div><div class="g-empty">${esc(data.error)}</div>`; return; }
+    if (data.error) { element.innerHTML = `<div class="g-title">${esc({ weather: 'Weather', radar: 'Rain map', calendar: 'Calendar', home: 'Home', todo: 'Lists', alarms: 'Alarms' }[which])}</div><div class="g-empty">${esc(data.error)}</div>`; return; }
     if (which === 'weather') element.innerHTML = weatherMarkup(data);
     else if (which === 'radar') radar(data);
     else if (which === 'calendar') element.innerHTML = calendarMarkup(data);
     else if (which === 'todo') { list = data.list; element.innerHTML = todoMarkup(data); }
+    else if (which === 'alarms') { alarmList = data.alarms || []; editing = null; alarmsView(); }
     else element.innerHTML = homeMarkup(data);
     log(`Glance · ${which}`);
   }
@@ -199,6 +262,12 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
       event.stopPropagation();
       void open('calendar', { view: { day: 'week', week: 'month', month: 'day' }[view] });
       return;
+    }
+    // The alarms screen: its buttons; a tap beside them closes it only from the list, never mid-change.
+    if (kind === 'alarms') {
+      const button = event.target.closest?.('button[data-act]');
+      if (button) { event.stopPropagation(); await alarmAct(button); return; }
+      if (editing) { event.stopPropagation(); return; }
     }
     const thing = event.target.closest?.('.g-todo');
     if (thing) {
@@ -232,5 +301,5 @@ export function createGlance({ element, fetchJson, post, onChange = () => {}, lo
     if (i < 0 || i >= ORDER.length) return close();
     void open(ORDER[i]);
   }
-  return { open, close, swipe, get kind() { return kind; } };
+  return { open, close, swipe, get kind() { return kind; }, get editing() { return Boolean(editing); } };
 }

@@ -4,7 +4,7 @@
 // milliseconds with a short reply. Anything less clear still goes to the model.
 import { string } from './state.mjs';
 import { spoken, spokenExpression, spokenSum } from './calc.mjs';
-import { localStamp, readAlarm, spokenRepeat } from './alarms.mjs';
+import { localStamp, nextDue, readAlarm, spokenRepeat } from './alarms.mjs';
 
 const UNITS = { zero: 0, a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9 };
 const TEENS = { ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19 };
@@ -19,6 +19,8 @@ const TIMER = [
   new RegExp(String.raw`^(?:(?:set|start|make|put on|give me|i need|i want) )?(?:(?:me )?(?:a|an|the) )?(${DURATION}) (?:(${LABEL}) )?timer(?: for (?:the )?(${LABEL}))?$`),
   new RegExp(String.raw`^(?:(?:set|start|make|put on|give me|i need|i want) )?(?:(?:me )?(?:a|an|the) )?(?:(${LABEL}) )?timer (?:for|of|on) (${DURATION})(?: for (?:the )?(${LABEL}))?$`),
 ];
+// "Skip tomorrow's alarm", "skip my next alarm", "no alarm tomorrow", "cancel my alarm just for tomorrow": one ringing.
+const SKIP = /^(?:skip (?:my |the )?(?:(?:tomorrow(?: morning)?'?s|next|monday's|tuesday's|wednesday's|thursday's|friday's|saturday's|sunday's) )?alarm(?: (?:for )?tomorrow(?: morning)?| this once| once)?|skip (?:my |the )?alarm|(?:cancel|turn off|switch off) (?:my |the )?(?:(?:tomorrow(?: morning)?'?s|next) )?alarm (?:just )?(?:for )?(?:tomorrow(?: morning)?|this once|once)|(?:no|don't wake me(?: up)?) (?:alarm )?(?:tomorrow(?: morning)?)|(?:cancel|turn off) (?:my |the )?(?:tomorrow(?: morning)?'?s) alarm)$/;
 const CANCEL = /^(?:cancel|stop|delete|remove|clear|end|turn off)(?: (all(?: of)?(?: the| my)?|the|my|that|this))? (timer|alarm|reminder)(s?)$/;
 const TIME = /^(?:what(?:'s| is) the time|what time is it|tell me the time|do you know (?:the time|what time it is))(?: now| right now)?$/;
 const LIST = /^(?:(?:what|which) (timer|alarm|reminder)s? (?:do i have|have i got|are (?:there|set|running|on))(?: set| running| on)?|(?:list|show|tell me)(?: me)?(?: all)? (?:my |the )?(timer|alarm|reminder)s?|do i have (?:any |a )?(timer|alarm|reminder)s?(?: set| running| on)?|(?:are there|is there) (?:any |a )?(timer|alarm|reminder)s?(?: set| running| on)?)$/;
@@ -110,7 +112,8 @@ export function quickCommand(text, alarms = [], now = new Date()) {
   if (TIME.test(said)) return { reply: `It's ${clock(now)}.` };
   if (DATE.test(said)) return { reply: `It's ${today(now)}.` };
   const list = LIST.exec(said);
-  if (list) return { reply: listing(list.slice(1).find(Boolean), alarms, now) };
+  // "Show my alarms" also opens the alarms screen, where they can be changed by touch (public/glance.mjs).
+  if (list) { const kind = list.slice(1).find(Boolean); return { reply: listing(kind, alarms, now), ...(kind === 'alarm' && /^(?:show|list)/.test(said) ? { glance: 'alarms' } : {}) }; }
   if (LEFT.test(said)) return { reply: listing('timer', alarms, now) };
   for (const [index, pattern] of TIMER.entries()) {
     const match = pattern.exec(said);
@@ -126,6 +129,21 @@ export function quickCommand(text, alarms = [], now = new Date()) {
   if (alarm) {
     const when = alarm.repeat ? `${clock(new Date(alarm.due))} ${spokenRepeat(alarm.repeat)}` : spokenWhen(alarm.due, now);
     return { tool: 'set_alarm', input: { when: localStamp(alarm.due), ...(alarm.repeat ? { repeat: alarm.repeat } : {}) }, reply: `[[nod]] Alarm set for ${when}.` };
+  }
+  if (SKIP.test(said)) {
+    const day = /tomorrow/.test(said) ? 1 : (/(mon|tues|wednes|thurs|fri|satur|sun)day's/.exec(said) || [])[1];
+    const waiting = alarms.filter((item) => item.kind === 'alarm' && !item.fired).sort((a, b) => a.due - b.due);
+    const names = ['sun', 'mon', 'tues', 'wednes', 'thurs', 'fri', 'satur'];
+    const onDay = (item) => {
+      const at = new Date(item.due);
+      if (day === 1) { const t = new Date(now); t.setDate(t.getDate() + 1); return at.toDateString() === t.toDateString(); }
+      return day ? names[at.getDay()] === day : true;
+    };
+    const item = waiting.find(onDay);
+    if (!item) return { reply: waiting.length ? `You have no alarm ${day === 1 ? 'tomorrow' : day ? `on ${day}day` : 'waiting'}.` : 'You have no alarms set.' };
+    if (!item.repeat) return { cancel: [item.id], reply: `[[nod]] Your ${clock(new Date(item.due))} alarm is cancelled.` };
+    const at = new Date(item.due), next = nextDue(item.repeat, at.getHours(), at.getMinutes(), item.due);
+    return { tool: 'skip_alarm', input: { id: item.id }, reply: `[[nod]] Skipped. It rings again ${spokenWhen(next, now)}.` };
   }
   const cancel = CANCEL.exec(said);
   if (cancel) {

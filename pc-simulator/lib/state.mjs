@@ -44,6 +44,8 @@ export const defaults = {
   snapcast: { on: false, server: '' },
   // Replies on another speaker (lib/elsewhere.mjs): a Home Assistant media_player, or '' for this Spot.
   replyOn: '',
+  // "Stop" with no wake word while an alarm or timer rings (the launcher's StopWord).
+  stopWord: true,
   calls: { on: false, sip: { server: '', user: '', key: '' }, contacts: [], fromDevices: true, dropIn: false, household: { key: '' } },
   // jaxels' short built-in sounds (public/sound-packs.mjs).
   soundPack: 'jaxels',
@@ -78,7 +80,7 @@ export const defaults = {
   // Bedtime (public/bedtime.mjs): from start to end the Spot goes dark while nothing is going on, with the screen fully
   // off (screen 'off'; 'dark' keeps it on, black, at its lowest level). A tap shows the time for a moment; the wake word,
   // alarms and music work as by day. On by default: a dark room was what a reviewer's comparison of these devices turned on.
-  bedtime: { on: true, start: '22:00', end: '07:00', screen: 'off', clock: 'eyes', level: 'auto' },
+  bedtime: { on: true, start: '22:00', end: '07:00', screen: 'off', clock: 'eyes', level: 'auto', sunrise: 20 },
   // How readily the wake word wakes jaxels (WakeWord.java): low, normal or high.
   wakeSensitivity: 'normal',
   webhooks: [],
@@ -172,6 +174,9 @@ export function openStore(directory) {
       if (!['eyes', 'red', 'moon', 'hands'].includes(next.bedtime.clock)) next.bedtime.clock = config.bedtime.clock || 'eyes';
       // The night clock's brightness: 'auto' or a step '1' to '10' (text, like the default).
       if (!/^(auto|[1-9]|10)$/.test(String(next.bedtime.level))) next.bedtime.level = config.bedtime.level ?? 'auto';
+      // Sunrise before an alarm (public/bedtime.mjs): its minutes, or 0 for none.
+      if (![0, 10, 20, 30].includes(Number(next.bedtime.sunrise))) next.bedtime.sunrise = config.bedtime.sunrise ?? 20;
+      next.bedtime.sunrise = Number(next.bedtime.sunrise);
       if (!['low', 'normal', 'high'].includes(next.wakeSensitivity)) next.wakeSensitivity = config.wakeSensitivity;
       next.photos.after = Math.min(120, Math.max(1, Math.round(Number(next.photos.after)) || 5));
       next.photos.every = Math.min(600, Math.max(5, Math.round(Number(next.photos.every)) || 20));
@@ -182,6 +187,7 @@ export function openStore(directory) {
       next.voiceLevel = Math.round(Math.min(100, Math.max(20, Number(next.voiceLevel) || 100)));
       next.dashboards = (Array.isArray(next.dashboards) ? next.dashboards : []).slice(0, 8).map((d) => ({ name: String(d?.name || '').trim().slice(0, 40), path: String(d?.path || '').trim().replace(/^\/+/, '').slice(0, 120) }))
         .filter((d) => d.name && /^[\w./?=&-]+$/.test(d.path));
+      next.stopWord = next.stopWord !== false;
       next.replyOn = /^media_player\.[a-z0-9_]{1,80}$/.test(String(next.replyOn || '')) ? next.replyOn : '';
       next.snapcast = { on: next.snapcast?.on === true, server: /^[a-z0-9.-]{1,120}(?::\d{1,5})?$/i.test(String(next.snapcast?.server || '').trim()) ? String(next.snapcast.server).trim() : '' };
       next.calls.contacts = (Array.isArray(next.calls.contacts) ? next.calls.contacts : []).slice(0, 20).map((c) => ({
@@ -252,6 +258,16 @@ export function openStore(directory) {
       return get('SELECT * FROM alarm WHERE id=?', id);
     },
     removeAlarm(id) { return run('DELETE FROM alarm WHERE id=?', Number(id)).changes > 0; },
+    /** Skips one ringing: a repeating alarm moves on to its next day; a one-time alarm is removed. */
+    skipAlarm(id) {
+      const item = get('SELECT * FROM alarm WHERE id=? AND fired=0', Number(id));
+      if (!item) return null;
+      if (!item.repeat) { run('DELETE FROM alarm WHERE id=?', item.id); return { ...item, removed: true }; }
+      const at = new Date(item.due), next = nextDue(item.repeat, at.getHours(), at.getMinutes(), item.due);
+      if (!Number.isFinite(next)) return null;
+      run('UPDATE alarm SET due=? WHERE id=?', next, item.id);
+      return { ...item, due: next };
+    },
     /** The timers, alarms and reminders due now, marked as fired; a repeating alarm is set again for its next day. */
     takeDue(now) {
       const due = all('UPDATE alarm SET fired=1 WHERE fired=0 AND due<=? RETURNING id,kind,label,due,repeat', now);

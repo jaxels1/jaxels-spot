@@ -303,6 +303,9 @@
               <option value="1">1 (darkest)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option>
               <option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10 (brightest)</option>
             </select></label>
+            <label class="span-2">Sunrise before an alarm<select id="bedtime-sunrise">
+              <option value="0">Off</option><option value="10">10 minutes</option><option value="20">20 minutes</option><option value="30">30 minutes</option>
+            </select></label>
             <p class="span-2 field-note">The night clock also shows your next alarm. With any screen, a tap shows the time for a few seconds. Say “goodnight” to go dark now, “good morning” to come back.</p>
             <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
             <p id="bedtime-result" class="span-2 field-note" role="status"></p>
@@ -431,6 +434,7 @@
           <label class="span-2">Personality<textarea id="personality" rows="3" maxlength="4000"></textarea></label>
           <label>Wake phrase (the Spot hears “hey computer” or “computer”; empty turns it off)<input id="wake-phrase" maxlength="90" placeholder="hey computer"></label>
           <label class="check"><input id="wake-needs-hey" type="checkbox"> Require “hey” (the newer model: only “hey computer” wakes it)</label>
+          <label class="check"><input id="stop-word" type="checkbox"> “Stop” with no wake word while an alarm or timer rings</label>
           <label>Wake word on the Spot<select id="wake-word-1"><option value="">Hey Computer (as above)</option></select></label>
           <label>A second wake word, heard at the same time<select id="wake-word-2"><option value="">None</option></select></label>
           <label>The second word asks<select id="wake-second"><option value="same">The same assistant</option><option value="local">The home server (Local)</option><option value="cloud">The cloud</option></select></label>

@@ -6,7 +6,7 @@
 // "good morning" (or the end of bedtime) brings the day back.
 // On the PC simulator a black cover stands in for the screen going off.
 
-const QUIET_MS = 20_000, PEEK_MS = 8000, SUNRISE_MS = 10 * 60_000;
+const QUIET_MS = 20_000, PEEK_MS = 8000;
 
 /** Minutes since midnight of "HH:MM". */
 const minutes = (clock) => { const [h, m] = String(clock || '').split(':').map(Number); return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : NaN; };
@@ -52,12 +52,14 @@ export function createBedtime({ settings, busy, screen, showClock, sunrise = nul
     screen('on');
     if (reason) log(`Bedtime · screen on (${reason})`);
   }
-  // Sunrise: the ten minutes before an alarm in bedtime, the screen comes on and warms up (sunrise.show(0 to 1)).
+  // Sunrise: the minutes before an alarm in bedtime (settings: 10, 20 or 30, or none), the screen comes on and warms up
+  // (sunrise.show(0 to 1)).
   let rising = false;
   function tick() {
     const now = performance.now();
     const until = sunrise && want() ? sunrise.next() : Infinity;
-    if (until <= SUNRISE_MS && !busy()) {
+    const SUNRISE_MS = Number(settings()?.sunrise ?? 20) * 60_000;
+    if (SUNRISE_MS > 0 && until <= SUNRISE_MS && !busy()) {
       if (!rising) { rising = true; log('Bedtime · sunrise before the alarm'); }
       if (dark) light('sunrise');
       quietSince = now; sunrise.show(1 - until / SUNRISE_MS);

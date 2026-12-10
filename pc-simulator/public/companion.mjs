@@ -363,7 +363,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
   form('voice-form', async () => {
     await save({ personality: value('personality'), wakePhrase: value('wake-phrase'), language: value('language'), vad: Number(value('vad')),
       wakeWords: { words: [value('wake-word-1') || (value('wake-word-2') ? 'hey_computer' : ''), value('wake-word-2')].filter(Boolean), second: value('wake-second') || 'same' },
-      popGate: $('pop-gate').checked, wakeNeedsHey: $('wake-needs-hey').checked, soundPack: value('sound-pack') || 'jaxels', voiceLevel: Number(value('voice-level')) || 100, wakeSensitivity: value('wake-sensitivity'), followUp: Math.min(15, Math.max(0, Math.round(Number(value('follow-up')) || 0))),
+      popGate: $('pop-gate').checked, wakeNeedsHey: $('wake-needs-hey').checked, stopWord: $('stop-word').checked, soundPack: value('sound-pack') || 'jaxels', voiceLevel: Number(value('voice-level')) || 100, wakeSensitivity: value('wake-sensitivity'), followUp: Math.min(15, Math.max(0, Math.round(Number(value('follow-up')) || 0))),
       stt: { service: value('stt-service'), model: value('stt-model'), key: value('stt-key'), url: value('stt-url') },
       tts: { service: value('tts-service'), model: value('tts-model'), key: value('tts-key'), url: value('tts-url'), voice: value('tts-voice') },
       offline: { model: value('vosk-model'), python: value('vosk-python') },
@@ -614,7 +614,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     $('wake-second').value = c.wakeWords?.second || 'same';
     if ($('sound-pack').options.length < 2) for (const [key, about] of Object.entries(SOUND_PACKS)) $('sound-pack').add(new Option(about.name, key));
     $('sound-pack').value = c.soundPack || 'jaxels'; $('voice-level').value = c.voiceLevel || 100;
-    $('pop-gate').checked = c.popGate; $('wake-needs-hey').checked = c.wakeNeedsHey; $('follow-up').value = c.followUp;
+    $('pop-gate').checked = c.popGate; $('wake-needs-hey').checked = c.wakeNeedsHey; $('stop-word').checked = c.stopWord !== false; $('follow-up').value = c.followUp;
     $('wake-sensitivity').value = c.wakeSensitivity || 'normal'; showBedtime(); showWeather(); showMqtt(); showMonitor(); showHome(); $('morning-briefing').checked = c.morning?.briefing !== false; showSpotify();
     $('player-style').value = c.player.style; $('player-reactive').checked = c.player.reactive; showPlayerSetting();
     showAnimationSetting(); creativeToggle.disabled = false;
@@ -803,10 +803,10 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     const b = state.settings?.bedtime;
     if (!b) return;
     $('bedtime-on').checked = b.on; $('bedtime-start').value = b.start; $('bedtime-end').value = b.end;
-    choose('bedtime-screen', b.screen); choose('bedtime-clock', b.clock || 'eyes'); $('bedtime-level').value = String(b.level ?? 'auto');
+    choose('bedtime-screen', b.screen); choose('bedtime-clock', b.clock || 'eyes'); $('bedtime-level').value = String(b.level ?? 'auto'); $('bedtime-sunrise').value = String(b.sunrise ?? 20);
   }
   form('bedtime-form', async () => {
-    await save({ bedtime: { on: $('bedtime-on').checked, start: value('bedtime-start'), end: value('bedtime-end'), screen: chosen('bedtime-screen') || 'off', clock: chosen('bedtime-clock') || 'eyes', level: value('bedtime-level') || 'auto' } });
+    await save({ bedtime: { on: $('bedtime-on').checked, start: value('bedtime-start'), end: value('bedtime-end'), screen: chosen('bedtime-screen') || 'off', clock: chosen('bedtime-clock') || 'eyes', level: value('bedtime-level') || 'auto', sunrise: Number(value('bedtime-sunrise')) } });
     showBedtime();
     const b = state.settings.bedtime;
     note(b.on ? `Dark from ${b.start} until ${b.end}.` : 'Bedtime is off.', false, 'bedtime-result');

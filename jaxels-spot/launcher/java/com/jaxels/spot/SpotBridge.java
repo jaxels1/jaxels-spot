@@ -80,6 +80,9 @@ final class SpotBridge {
     /** True while music plays: the wake word must then score higher (WakeWord.strict). */
     @JavascriptInterface public void wakeStrict(boolean on) { wake.strict(on); }
 
+    /** "Stop" with no wake word, while an alarm or timer rings (WakeWord.stopWord). */
+    @JavascriptInterface public void stopWord(boolean on) { wake.stopWord(on); }
+
     /** The wake word sensitivity setting: low, normal or high (WakeWord.sensitivity). */
     @JavascriptInterface public void wakeSensitivity(String level) { wake.sensitivity(level); }
     /** A surer wake word for a while, after false wakes (WakeWord.backoff). */

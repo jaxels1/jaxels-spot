@@ -177,7 +177,7 @@ function updateFace(force = false) {
 // On the Spot, the launcher listens for the wake phrase (WakeWord: openWakeWord, on the Spot itself, nothing sent anywhere)
 // whenever jaxels can be woken: not while it records, speaks or rings an alarm, and never while muted, so only one of
 // them holds the microphone and jaxels never wakes itself. An empty phrase in the settings turns it off.
-let monitoring = false, wakeDetect = true, inCall = false;
+let monitoring = false, wakeDetect = true, inCall = false, stopListening = false;
 // The baby monitor (server.mjs /api/monitor): while a paired phone listens, the launcher hands over what the wake
 // word's microphone hears and this page sends it on; a mark on the screen shows someone is listening.
 function monitorListeners(count) {
@@ -192,9 +192,14 @@ function syncWake() {
   // The baby monitor also needs the wake word's microphone while a phone listens, with detection off if the word is off.
   // In a call the microphone stays on while the other side talks (their voice plays through the page), with the wake
   // word not listened for: "computer" said in a call is part of the call.
+  // "Stop" with no wake word while an alarm or timer rings (StopWord in the launcher; settings, Voice). Only then: in
+  // music, words like "stop" or "shop" in a song would pause it.
+  const stopWanted = alarmOn() && !inCall && !muted && state.settings?.stopWord !== false;
+  if (stopWanted !== stopListening) { stopListening = stopWanted; native('stopWord', stopWanted); }
   const want = inCall && !muted ? 'monitor'
+    : stopWanted ? 'stop'
     : (phrase || monitoring) && online && !muted && !micState && !capture && !handsFree && !played && !audio.pending && !alarmOn() ? phrase || 'monitor' : '';
-  const detect = Boolean(phrase) && !inCall;
+  const detect = Boolean(phrase) && !inCall && !stopWanted;
   if (detect !== wakeDetect) { wakeDetect = detect; native('wakeDetect', wakeDetect); }
   // While music plays, its singing can sound like the wake word: the launcher then needs to be surer (WakeWord.strict).
   const strict = Boolean(music?.track && music.element && !music.element.paused);
@@ -897,7 +902,8 @@ function receive(event) {
       else { if (data.action === 'play') videoScreen?.close('music'); music.command(data); }
       break;
     case 'alarm': if (micState) endMic(); if (remote) { log(`${data.alarm.kind} fired · ${data.alarm.label}`); void companion.refreshRecords(); } else playAlarm(data.alarm); break;
-    case 'alarms_changed': case 'memory_changed': void companion.refreshRecords(); break;
+    case 'alarms_changed': if (glance?.kind === 'alarms' && !glance.editing) void glance.open('alarms'); // falls through
+    case 'memory_changed': void companion.refreshRecords(); break;
     case 'mic_mode': askedMicMode(data); break;
     case 'camera':
       if (privateCamera) { void api('camera', { id: data.id, decline: true }).catch(() => {}); break; }
@@ -1353,7 +1359,8 @@ if (!remote) ringer = createRinger({ audio, panel: $('ring'), soundFor, log,
     if (percent) { ringVolumeBefore ??= Number($('volume').value); if (spot) native('setVolume', percent); else audio.setVolume(percent / 100); }
     else if (ringVolumeBefore !== null) { const was = ringVolumeBefore; ringVolumeBefore = null; setVolume(was); if (spot) native('setVolume', was); }
   },
-  onChange: () => updateFace(true),
+  // The microphone switches to listening for "stop" as soon as it rings (syncWake), and back after.
+  onChange: () => { updateFace(true); syncWake(); },
   snooze: (alarm) => void api('alarm/snooze', { label: alarm.label, minutes: 9 }).then(({ reply }) => { if (reply) note(reply); void companion.refreshRecords(); }).catch((error) => note(error.message, true)) });
 // Sunrise (bedtime): the ten minutes before an alarm, the dark screen warms up like a sky at dawn.
 function nextAlarmIn() {
@@ -1395,6 +1402,14 @@ onSpot('wake', ({ clip, score, word = '', index = 0 } = {}) => {
   wakeAsked = null;
   wokenBy = { word, index };
   if (!muted && !capture && !handsFree && online) { lastInteraction = performance.now(); wake(); heardWakePhrase(clip, score); }
+  syncWake();
+});
+// "Stop" heard with no wake word while something rang: the same as tapping stop.
+onSpot('stop-word', () => {
+  if (!alarmOn()) return;
+  // As the Stop button: after an alarm, the morning briefing follows.
+  log('Stop word · the ringing stopped');
+  clearTimeout(alarmTimer); alarmTimer = null; ringer?.stop('stopped'); updateFace(true);
   syncWake();
 });
 onSpot('wake-state', ({ state: listening, problem }) => {

@@ -14,13 +14,13 @@ buttons and updates itself from this repository's releases.
 
 - **Its own assistant:** cloud AI or your own home server (Local mode), with web search. It works with or without Home Assistant. Quick requests (timers, volume, music, time) are answered with no AI at all.
 - **Live eyes** that react while it listens and talks.
-- **Wake words:** 12 included (Hey Computer, Computer, Alexa, Jarvis, Hey Nabu, Okay Nabu, OK Computer, Hey Friday, Hey House, Wheatley, GLaDOS, Marvin). Two can listen at once, and the second can use the other assistant (home server or cloud).
+- **Wake words:** 12 included (Hey Computer, Computer, Alexa, Jarvis, Hey Nabu, Okay Nabu, OK Computer, Hey Friday, Hey House, Wheatley, GLaDOS, Marvin). Two can listen at once, and the second can use the other assistant (home server or cloud). While an alarm or timer rings, just say "stop", no wake word needed.
 - **Routines taught by voice:** "When I say movie time, set the volume to 3 and play ocean sounds." Then say "movie time". Routines can also be listed and forgotten by voice.
 - **Morning briefing:** stop an alarm or say "good morning" to hear the time, weather, today's calendar and your next alarm.
 - **Sleep sounds:** 12 kinds made on the device as they play, so they never loop (rain, ocean, wind, stream, fire, crickets, fan, cabin roof, thunderstorm, white, pink and brown noise). Two can play at once. There is also a sleep timer for music ("stop the music in 30 minutes").
 - **Baby monitor:** a paired phone listens to the room live. It is off until you turn it on, and the Spot shows when someone is listening.
-- **Alarms and timers:** ramping alarms, snooze by voice, repeating alarms, your own sounds and a set loudness.
-- **Night:** a night clock in 4 styles (sleeping eyes, deep red, tonight's moon, hands) with automatic brightness from the light sensor, and light before an alarm.
+- **Alarms and timers:** ramping alarms, snooze by voice, repeating alarms, your own sounds and a set loudness. Say "skip tomorrow’s alarm" to skip one morning. Swipe to the alarms screen, or say "show my alarms", to add, change, skip or delete them by touch.
+- **Night:** a night clock in 4 styles (sleeping eyes, deep red, tonight's moon, hands) with automatic brightness from the light sensor, and a sunrise before an alarm (off, 10, 20 or 30 minutes).
 - **Screens:** swipe for the weather (with official warnings from the US weather service and MeteoAlarm in Europe), a rain map, your calendar by day, week or month (Home Assistant or any iCal link), your to-do and shopping lists, and your home by room. Also a music player with lyrics, and cameras by voice.
 - **Photo frame:** photos from your phone or an Immich album fade behind the time when the Spot sits idle, or when you say "show my photos".
 - **Lists by voice:** "add milk and eggs to the shopping list", "what's on my to-do list". Kept on the Spot, or in Home Assistant's to-do lists.
@@ -37,7 +37,6 @@ buttons and updates itself from this repository's releases.
 - Translated settings page
 - Echo cancellation, so it hears you over its own music
 - Acting as a Bluetooth speaker
-- "Stop" with no wake word while something rings or plays
 - Deeper Home Assistant support (photos from Home Assistant media)
 - AirPlay 2 groups
 - v1.0.0: the first stable release

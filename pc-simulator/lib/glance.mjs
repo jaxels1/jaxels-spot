@@ -28,6 +28,7 @@ const ASKS = [
   ['weather', /^(?:show (?:me )?)?(?:the )?(?:weather|forecast)(?: (?:today|now|for today|this week|for the week|outside))?$|^what(?:'s| is) the (?:weather|forecast)(?: like)?(?: (?:today|now|outside|this week|tomorrow))?$|^how(?:'s| is) the weather(?: (?:today|now|outside))?$|^what(?:'s| is) it like outside$|^(?:do i need|should i (?:take|bring)) an umbrella(?: today)?$/],
   ['calendar', /^(?:show (?:me )?|open )?(?:my |the )?(?:calendar|agenda|schedule)(?: (?:today|for today|tomorrow|(?:for )?(?:this|the|next) (?:week|month)))?$|^what(?:'s| is) (?:on )?(?:my |the )?(?:calendar|agenda|schedule)(?: (?:today|for today|tomorrow|(?:for )?(?:this|the|next) (?:week|month)))?$|^what do i have (?:on )?(?:today|tomorrow|this afternoon|this evening|this week|next week|this month)$|^what(?:'s| is) next on my (?:calendar|schedule)$/],
   ['home', /^(?:show (?:me )?|open )(?:my |the )?(?:home|house|lights|devices|dashboard|switches|smart home)(?: dashboard| controls)?$/],
+  ['alarms', /^(?:open|edit|change) (?:my |the )?alarms?$/],
 ];
 export function glanceCommand(text) {
   const said = plain(text);

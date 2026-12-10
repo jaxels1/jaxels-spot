@@ -42,7 +42,7 @@ import { calendarLine, calendarView, glanceCalendar, glanceCommand, glanceHome, 
 import { createAirplay } from './lib/airplay.mjs';
 import { createMdns } from './lib/mdns.mjs';
 import { Readable } from 'node:stream';
-import { readSnooze } from './lib/alarms.mjs';
+import { nextDue, readSnooze, repeatDays, tidyRepeat } from './lib/alarms.mjs';
 import { findCamera, findHomeAssistant, homeAsk, homeCall, homeKind, homeReady, homeTest, sendCamera } from './lib/home-assistant.mjs';
 import { checkAll, discover, modelChoices, setupPatch, setupState } from './lib/setup.mjs';
 
@@ -118,6 +118,11 @@ function briefing(config, greet = true) {
 }
 const briefingOn = (config) => config.morning?.briefing !== false;
 /** Snoozes: the alarm rings again in so many minutes. The words to say. */
+/** The alarms screen's list: alarms still to ring, soonest first, with their hour, minute and days. */
+function alarmScreen() {
+  return store.alarms().filter((a) => a.kind === 'alarm' && !a.fired).map((a) => { const at = new Date(a.due);
+    return { id: a.id, hour: at.getHours(), minute: at.getMinutes(), days: repeatDays(a.repeat), repeat: a.repeat, due: a.due, label: a.label }; });
+}
 function snoozeAlarm(label, minutes) {
   const due = Date.now() + minutes * 60_000;
   store.schedule('alarm', label || 'alarm', due);
@@ -740,7 +745,7 @@ async function turn(session, input) {
     }
     if (quick.tool) {
       const done = await tool(quick.tool, quick.input);
-      if (done?.error) quick.reply = `Sorry, I couldn't set that ${quick.tool === 'set_alarm' ? 'alarm' : 'timer'}. ${done.error}`;
+      if (done?.error) quick.reply = quick.tool === 'skip_alarm' ? `Sorry, I couldn't skip it. ${done.error}` : `Sorry, I couldn't set that ${quick.tool === 'set_alarm' ? 'alarm' : 'timer'}. ${done.error}`;
     }
     for (const id of quick.cancel || []) await tool('cancel_alarm', { id });
     if (quick.snooze) { toPages('ring', { stop: 'snoozed' }); quick.reply = snoozeAlarm(quick.snooze.label, quick.snooze.minutes); }
@@ -809,6 +814,7 @@ async function turn(session, input) {
       try {
         if (quick.glance === 'weather') quick.reply = weatherLine(await glanceWeather(config, signal));
         else if (quick.glance === 'calendar') quick.reply = calendarLine(await glanceCalendar(config, signal, new Date(), quick.view || 'day'));
+        else if (quick.glance === 'alarms') quick.reply ||= 'Here are your alarms.';
         else quick.reply = quick.glance === 'radar' ? "Here's the rain map." : "Here's your home.";
       } catch (error) { quick.reply = message(error); }
     }
@@ -1254,6 +1260,26 @@ async function api(request, response, url) {
       else photoStore.save(Buffer.from(string(input.jpeg, 1_300_000), 'base64'));
       return json(response, 200, { kept: photoStore.list().length });
     } catch (error) { return json(response, 400, { error: message(error), kept: photoStore.list().length }); }
+  }
+  // The alarms screen (public/glance.mjs): the alarms waiting, and changes made by touch.
+  if (action === 'GET /api/glance/alarms') return json(response, 200, { alarms: alarmScreen() });
+  if (action === 'POST /api/glance/alarm') {
+    const input = await body(request), id = Number(input.id), what = string(input.action, 10);
+    try {
+      if (what === 'remove') store.removeAlarm(id);
+      else if (what === 'skip') { if (!store.skipAlarm(id)) throw new Error('That alarm is not waiting.'); }
+      else if (what === 'add' || what === 'change') {
+        const hour = Number(input.hour), minute = Number(input.minute);
+        if (!Number.isInteger(hour) || hour < 0 || hour > 23 || !Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error('Choose a time.');
+        const days = Array.isArray(input.days) ? [...new Set(input.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort() : [];
+        const repeat = tidyRepeat(days.join(',')), due = nextDue(repeat, hour, minute);
+        const label = what === 'change' ? store.alarms().find((a) => a.id === id)?.label || 'alarm' : 'alarm';
+        if (what === 'change') store.removeAlarm(id);
+        store.schedule('alarm', label, due, repeat);
+      } else throw new Error('Unknown change.');
+      toPages('alarms_changed', {});
+      return json(response, 200, { alarms: alarmScreen() });
+    } catch (error) { return json(response, 200, { error: message(error), alarms: alarmScreen() }); }
   }
   // The lists screen (lib/todo.mjs): one list's things, and a tap that ticks one off.
   if (action === 'GET /api/glance/todo') {

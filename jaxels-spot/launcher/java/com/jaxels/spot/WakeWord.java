@@ -123,6 +123,12 @@ final class WakeWord {
     /** True while music plays: a higher score is needed (MUSIC_THRESHOLD). */
     void strict(boolean on) { strict = on; }
 
+    /** "Stop" with no wake word (StopWord, assets/wake/stop.jxw): the page turns it on while an alarm or timer rings,
+     * with the wake word itself not listened for then. Heard: a "stop-word" event to the page. */
+    private volatile boolean stopOn;
+    private StopWord stopWord;
+    void stopWord(boolean on) { stopOn = on; }
+
     /** The wake word sensitivity in settings (Voice): low needs a surer score and one more step in a row, high a little
      * less sure. normal is the tuning above. */
     private volatile float scale = 1f;
@@ -187,6 +193,11 @@ final class WakeWord {
             Log.i(HomeActivity.TAG, "wake words: " + want);
         }
         detector.reset();
+        if (stopWord == null) {
+            try { stopWord = new StopWord(asset(home, "wake/stop.jxw")); }
+            catch (IOException | RuntimeException e) { Log.w(HomeActivity.TAG, "stop word: " + e); }
+        }
+        boolean stopping = false;
         int size = Math.max(AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT), Detector.CHUNK * 4);
         AudioRecord mic = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, size);
@@ -239,6 +250,13 @@ final class WakeWord {
                 ring[ring.length - 1] = chunk.clone();
                 filled = Math.min(ring.length, filled + 1);
                 if (monitor) home.monitorSound(chunk);
+                if (stopOn && stopWord != null) {
+                    if (!stopping) { stopWord.reset(); stopping = true; }
+                    if (stopWord.feed(chunk, chunk.length)) {
+                        Log.i(HomeActivity.TAG, "stop word heard");
+                        home.send("stop-word", new JSONObject());
+                    }
+                } else stopping = false;
                 if (!detect) continue;
                 if (after >= 0) { if (++after >= AFTER_CHUNKS) { woke = true; break; } continue; }
                 float[] scores = detector.feed(chunk);

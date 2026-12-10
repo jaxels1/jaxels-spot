@@ -8,6 +8,7 @@ import { spokenDuration, spokenWhen } from './quick.mjs';
 import { calculate } from './calc.mjs';
 import { string } from './state.mjs';
 import { languageCode } from './language.mjs';
+import { localStamp } from './alarms.mjs';
 
 const str = { type: 'string' }, num = { type: 'number' }, bool = { type: 'boolean' };
 const object = (properties, required = []) => ({ type: 'object', properties, ...(required.length ? { required } : {}), additionalProperties: false });
@@ -45,6 +46,7 @@ export const toolList = [
   tool('set_reminder', 'Set a spoken reminder for a local date and time such as 2026-12-06T07:00:00, or a number of seconds from now.', { when: str, seconds: num, label: str }, ['label']),
   tool('list_alarms', 'List timers, alarms, and reminders.'),
   tool('cancel_alarm', 'Cancel a timer, alarm, or reminder by its id.', { id: num }, ['id']),
+  tool('skip_alarm', 'Skip the next ringing of an alarm by its id ("skip tomorrow’s alarm"): a repeating alarm rings again on its next day; a one-time alarm is cancelled.', { id: num }, ['id']),
   tool('remember_fact', 'Save a fact in the local memory database, when requested.', { name: str, value: str }, ['name', 'value']),
   tool('recall_memory', 'Search persistent memory.', { query: str }),
   tool('forget_memory', 'Remove a named memory when requested.', { name: str }, ['name']),
@@ -411,6 +413,7 @@ export function createExecutor(store, emit, requestVision, signal, playMusic = n
       if (name === 'set_volume') return device ? device.volume(input) : { error: 'The volume cannot be changed here.' };
       if (name === 'power') return device ? device.power(input.action) : { error: 'jaxels cannot turn off from here.' };
       if (name === 'cancel_alarm') { const removed = store.removeAlarm(input.id); if (removed) emit('alarms_changed', {}); return { removed }; }
+      if (name === 'skip_alarm') { const skipped = store.skipAlarm(input.id); if (!skipped) throw new Error('No such alarm waiting.'); emit('alarms_changed', {}); return { skipped: skipped.removed ? 'cancelled' : 'skipped', next: skipped.removed ? null : localStamp(skipped.due) }; }
       if (['set_timer', 'set_alarm', 'set_reminder'].includes(name)) {
         // An alarm's date wins over seconds: the home model sometimes sends both, the seconds worked out wrong.
         const at = name === 'set_timer' ? NaN : localDue(input.when);
