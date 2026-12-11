@@ -10,7 +10,7 @@ buttons and updates itself from this repository's releases.
 - **Releases:** each one carries `jaxels-spot.apk` and `jaxels-spot.json` (read by the Spot's updater), the TWRP flash
   zip, the uninstall zip and the third-party notices.
 
-**Status: beta.** Every release before v1.0.0 is a beta. The current one is v0.5.5 (beta).
+**Status: beta.** Every release before v1.0.0 is a beta. The current one is v0.5.6 (beta).
 
 ## In use
 
@@ -49,6 +49,7 @@ The Spot's round screen, from the simulator (the same page the Spot runs), and t
 - Translated settings page
 - Echo cancellation, so it hears you over its own music
 - Acting as a Bluetooth speaker
+- A Bluetooth proxy for Home Assistant. Axel already has it, but it stays off on the Spot: every Bluetooth LE scan makes the Spot's current system ask its Bluetooth chip for a command the chip can't answer, and Bluetooth restarts. It waits for a fix to the Spot's system.
 - Deeper Home Assistant support (photos from Home Assistant media)
 - AirPlay 2 groups
 - v1.0.0: the first stable release

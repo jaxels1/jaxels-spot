@@ -381,6 +381,8 @@
             <label class="check span-2"><input id="esphome-on" type="checkbox"> Show this speaker to Home Assistant as an ESPHome device</label>
             <label class="span-2">Encryption key<input id="esphome-key" readonly autocomplete="off" spellcheck="false" placeholder="Made when you turn it on"></label>
             <p class="span-2 field-note">No broker needed: Home Assistant finds it on the Wi-Fi by itself (Settings, Devices, Discovered) and asks for this key. It gets the speaker, with announcements over the music, the Alarms and Bedtime switches, Stop alarm, Goodnight and Good morning, and the next alarm.</p>
+            <label class="check span-2" hidden><input id="esphome-bluetooth" type="checkbox"> Let Home Assistant hear Bluetooth devices nearby through this speaker</label>
+            <p id="esphome-bluetooth-note" class="span-2 field-note" hidden>A Bluetooth proxy: thermometers, plant sensors, trackers and other Bluetooth devices in this room show up in Home Assistant. The Spot listens only while Home Assistant asks.</p>
             <div class="actions span-2"><button id="esphome-copy" type="button" class="secondary">Copy key</button><button id="esphome-new-key" type="button" class="secondary">New key</button></div>
             <p id="esphome-result" class="span-2 field-note" role="status"></p>
           </form>

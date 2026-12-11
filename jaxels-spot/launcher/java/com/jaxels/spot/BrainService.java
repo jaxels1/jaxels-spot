@@ -70,6 +70,8 @@ public final class BrainService extends Service {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> Clock.check(this), 75_000);
         // A version just installed by the updater is on trial (Updater.trial): it goes back if its brain never answers.
         Updater.trial(this);
+        // Home Assistant's Bluetooth proxy: scans only while a Home Assistant listens (BleProxy.java).
+        BleProxy.start(this);
     }
 
     @Override
@@ -180,6 +182,7 @@ public final class BrainService extends Service {
         stopping = true;
         unregisterReceiver(zoneChanged);
         try { getSystemService(ConnectivityManager.class).unregisterNetworkCallback(online); } catch (IllegalArgumentException ignored) {}
+        BleProxy.stop();
         stopNode();
         super.onDestroy();
     }

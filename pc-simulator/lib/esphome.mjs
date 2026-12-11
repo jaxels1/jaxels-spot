@@ -19,13 +19,14 @@ function varint(value) {
   do { let byte = Number(n & 0x7fn); n >>= 7n; if (n) byte |= 0x80; out.push(byte); } while (n);
   return Buffer.from(out);
 }
-/** A message from [field, kind, value] entries; kind: 'uint', 'int', 'bool', 'enum', 'string', 'bytes', 'fixed32',
+/** A message from [field, kind, value] entries; kind: 'uint', 'int', 'sint' (zigzag), 'bool', 'enum', 'string', 'bytes', 'fixed32',
  *  'float', 'message' (value: a Buffer from encode). Empty and zero values are left out, as proto3 does. */
 export function encode(fields) {
   const parts = [];
   for (const [field, kind, value] of fields) {
     if (value === undefined || value === null || value === false || value === '' || (value === 0 && kind !== 'message')) continue;
     if (['uint', 'int', 'bool', 'enum'].includes(kind)) parts.push(varint((field << 3) | WIRE.varint), varint(kind === 'bool' ? 1 : value));
+    else if (kind === 'sint') parts.push(varint((field << 3) | WIRE.varint), varint(value < 0 ? -2 * value - 1 : 2 * value));
     else if (kind === 'fixed32') { const b = Buffer.alloc(4); b.writeUInt32LE(value >>> 0); parts.push(varint((field << 3) | WIRE.fixed32), b); }
     else if (kind === 'float') { const b = Buffer.alloc(4); b.writeFloatLE(value); parts.push(varint((field << 3) | WIRE.fixed32), b); }
     else {
@@ -79,6 +80,8 @@ export const MSG = {
   VoiceAssistantAudio: 106, VoiceAssistantTimerEventResponse: 115, VoiceAssistantAnnounceRequest: 119, VoiceAssistantAnnounceFinished: 120,
   ListEntitiesTextResponse: 97, TextStateResponse: 98, TextCommandRequest: 99,
   VoiceAssistantConfigurationRequest: 121, VoiceAssistantConfigurationResponse: 122, VoiceAssistantSetConfiguration: 123,
+  SubscribeBluetoothLEAdvertisementsRequest: 66, SubscribeBluetoothConnectionsFreeRequest: 80, BluetoothConnectionsFreeResponse: 81,
+  UnsubscribeBluetoothLEAdvertisementsRequest: 87, BluetoothLERawAdvertisementsResponse: 93,
 };
 export const VOICE_EVENT = { ERROR: 0, RUN_START: 1, RUN_END: 2, STT_START: 3, STT_END: 4, INTENT_START: 5, INTENT_END: 6, TTS_START: 7, TTS_END: 8,
   STT_VAD_START: 11, STT_VAD_END: 12, TTS_STREAM_START: 98, TTS_STREAM_END: 99, INTENT_PROGRESS: 100 };
@@ -88,6 +91,8 @@ export const MEDIA = { IDLE: 1, PLAYING: 2, PAUSED: 3, ANNOUNCING: 4 };
 export const MEDIA_COMMAND = { PLAY: 0, PAUSE: 1, STOP: 2, MUTE: 3, UNMUTE: 4, TOGGLE: 5, VOLUME_UP: 6, VOLUME_DOWN: 7 };
 // aioesphomeapi's VoiceAssistantFeature and MediaPlayerEntityFeature flags.
 export const VOICE = { VOICE_ASSISTANT: 1, SPEAKER: 2, API_AUDIO: 4, TIMERS: 8, ANNOUNCE: 16, START_CONVERSATION: 32 };
+// aioesphomeapi's BluetoothProxyFeature flags: the Spot passes on what it hears, as raw advertisements.
+export const BLUETOOTH = { PASSIVE_SCAN: 1, ACTIVE_CONNECTIONS: 2, REMOTE_CACHING: 4, PAIRING: 8, CACHE_CLEARING: 16, RAW_ADVERTISEMENTS: 32 };
 const MEDIA_FEATURES = (1 << 0) | (1 << 2) | (1 << 3) | (1 << 9) | (1 << 12) | (1 << 14) | (1 << 20); // pause, volume set, mute, play media, stop, play, announce
 
 const slots = (s) => [...(s.alarms || [])].sort((a, b) => a.id - b.id).slice(0, 4);
@@ -213,7 +218,7 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
 
   function connection(socket) {
     const c = config(), key = c.key ? Buffer.from(c.key, 'base64') : null;
-    const client = { socket, subscribed: false, voice: 0, name: '', last: new Map(), send: null };
+    const client = { socket, subscribed: false, voice: 0, bluetooth: false, name: '', last: new Map(), send: null };
     let buffer = Buffer.alloc(0), phase = key ? 'hello' : 'ready', noise = null, keys = null, inCount = 0, outCount = 0, closed = false;
     const close = () => { if (closed) return; closed = true; clients.delete(client); client.run?.finish(new Error('Home Assistant disconnected.')); try { socket.destroy(); } catch {} };
     const rawFrame = (body) => { const head = Buffer.from([1, body.length >> 8, body.length & 0xff]); socket.write(Buffer.concat([head, body])); };
@@ -284,7 +289,7 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
           client.send(MSG.DeviceInfoResponse, encode([[2, 'string', c.name], [3, 'string', c.mac], [4, 'string', '2025.12.0'], [5, 'string', c.built || ''],
             [6, 'string', 'Echo Spot (Axel)'], [8, 'string', 'jaxels.spot'], [9, 'string', c.version || ''], [12, 'string', 'Axel'],
             [13, 'string', c.friendlyName || c.name], [16, 'string', c.area || ''], [14, 'uint', 1], [17, 'uint', VOICE.VOICE_ASSISTANT | VOICE.API_AUDIO | VOICE.TIMERS | VOICE.ANNOUNCE],
-            [19, 'bool', Boolean(key)]]));
+            [15, 'uint', c.bluetooth ? BLUETOOTH.PASSIVE_SCAN | BLUETOOTH.RAW_ADVERTISEMENTS : 0], [19, 'bool', Boolean(key)]]));
           break;
         case MSG.ListEntitiesRequest:
           for (const [t, p] of listMessages()) client.send(t, p);
@@ -338,6 +343,15 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
         }
         case MSG.SubscribeLogsRequest: case MSG.SubscribeHomeassistantServicesRequest: case MSG.SubscribeHomeAssistantStatesRequest:
         case MSG.GetTimeResponse: case MSG.VoiceAssistantSetConfiguration: break;
+        // Home Assistant's Bluetooth: it asks for raw advertisements (flag 1), which the Spot's launcher scans for only
+        // while someone listens (BleProxy.java, server.mjs /api/bluetooth/heard). No connections are lent yet.
+        case MSG.SubscribeBluetoothLEAdvertisementsRequest:
+          client.bluetooth = c.bluetooth && (m.uint(1) & 1) === 1;
+          if (c.bluetooth && !client.bluetooth) log('ESPHome · Home Assistant asked for Bluetooth in the old form; update Home Assistant');
+          else if (client.bluetooth) log(`ESPHome · ${client.name || 'Home Assistant'} listens to Bluetooth through this speaker`);
+          break;
+        case MSG.UnsubscribeBluetoothLEAdvertisementsRequest: client.bluetooth = false; break;
+        case MSG.SubscribeBluetoothConnectionsFreeRequest: client.send(MSG.BluetoothConnectionsFreeResponse, encode([[1, 'uint', 0], [2, 'uint', 0]])); break;
         default: log(`ESPHome · not handled: ${NAME[type] || type}`);
       }
     }
@@ -410,7 +424,7 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
   return {
     apply() {
       const c = config();
-      const next = c.on ? JSON.stringify([c.key, c.name, port, host]) : '';
+      const next = c.on ? JSON.stringify([c.key, c.name, port, host, Boolean(c.bluetooth)]) : '';
       if (next === signature) return changed();
       signature = next;
       for (const client of clients) try { client.socket.destroy(); } catch {}
@@ -423,6 +437,20 @@ export function createEsphome({ port = 6053, host = '0.0.0.0', config, state, ac
     },
     changed,
     assist,
+    /**
+     * What the Spot heard over Bluetooth, to each Home Assistant listening: ads are { address (48-bit number), rssi,
+     * type (0 public, 1 random), data (a Buffer, the advertisement and scan response, 62 bytes at most) }.
+     */
+    bluetooth(ads) {
+      const listening = [...clients].filter((client) => client.bluetooth);
+      if (!listening.length || !ads.length) return;
+      for (let at = 0; at < ads.length; at += 16) {
+        const payload = encode(ads.slice(at, at + 16).map((ad) => [1, 'message', encode([[1, 'uint', ad.address], [2, 'sint', ad.rssi], [3, 'uint', ad.type], [4, 'bytes', ad.data]])]));
+        for (const client of listening) client.send(MSG.BluetoothLERawAdvertisementsResponse, payload);
+      }
+    },
+    /** Whether a Home Assistant listens to Bluetooth through this speaker now: the launcher scans only then. */
+    get bluetoothWanted() { return [...clients].some((client) => client.bluetooth); },
     /** Whether Home Assistant listens to this speaker as a voice assistant now. */
     get satellite() { return [...clients].some((c) => c.voice); },
     get connected() { return [...clients].map((client) => client.name); },

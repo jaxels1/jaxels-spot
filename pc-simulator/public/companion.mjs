@@ -654,7 +654,18 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     if (!e) return;
     $('esphome-on').checked = e.on === true; $('esphome-key').value = e.on ? e.encryption || '' : '';
     $('esphome-copy').hidden = $('esphome-new-key').hidden = !e.on;
+    const b = state.esphome?.bluetooth;
+    // Only where the Spot can scan for Bluetooth LE devices (BleProxy.java says so).
+    $('esphome-bluetooth').closest('label').hidden = $('esphome-bluetooth-note').hidden = !b?.able;
+    $('esphome-bluetooth').checked = e.bluetooth !== false; $('esphome-bluetooth').disabled = !e.on;
+    $('esphome-bluetooth-note').textContent = !e.on || e.bluetooth === false || !b
+      ? 'A Bluetooth proxy: thermometers, plant sensors, trackers and other Bluetooth devices in this room show up in Home Assistant. The Spot listens only while Home Assistant asks.'
+      : b.problem ? b.problem
+      : b.scanning ? `Listening for Home Assistant: ${b.devices === 1 ? 'one Bluetooth device' : `${b.devices} Bluetooth devices`} heard in the last minute.`
+      : b.listening ? 'Home Assistant listens; the Spot is starting to scan.'
+      : 'On. The Spot starts listening once Home Assistant connects and asks.';
   }
+  $('esphome-bluetooth').onchange = async () => { await save({ esphome: { bluetooth: $('esphome-bluetooth').checked } }); showEsphome(); };
   $('esphome-form').onsubmit = (event) => event.preventDefault();
   $('esphome-on').onchange = async () => {
     await save({ esphome: { on: $('esphome-on').checked } }); showEsphome();

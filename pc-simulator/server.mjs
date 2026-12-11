@@ -347,6 +347,11 @@ const homeTimers = new Map(); // Home Assistant's timer id -> the jaxels timer s
 let announceCount = 0, mutedFrom = null;
 const espName = `jaxels-${String(airplay.id || '000000').slice(-6).toLowerCase()}`, espMac = String(airplay.id || '020000000000').match(/../g).join(':').toUpperCase();
 const esphomePort = Number(process.env.JAXELS_ESPHOME_PORT) || 6053;
+// The launcher's last word on Bluetooth (POST /api/bluetooth/heard), for Settings: when, whether it scans, any problem;
+// and the devices heard in the last minute, by address.
+// able: the launcher says Android offers Bluetooth LE scanning here (BleProxy.java); only then is the proxy offered.
+let bluetoothHeard = { at: 0, scanning: false, able: false, problem: '' };
+const bluetoothSeen = new Map();
 const esphomeMdns = lan && !process.env.JAXELS_NO_MDNS ? createMdns({ address: lanAddress, log: (text) => toPages('log', { text }) }) : null;
 async function announceFromHome({ url, text }) {
   if (![...sessions.values()].some((s) => s.local)) return false; // the Spot's own screen, not a phone's settings page
@@ -368,7 +373,7 @@ async function announceFromHome({ url, text }) {
   return result;
 }
 const esphome = createEsphome({ port: esphomePort, host: lan ? '0.0.0.0' : '127.0.0.1', log: (text) => toPages('log', { text }),
-  config: () => ({ on: store.config.esphome?.on === true, key: store.config.esphome?.encryption || '', name: espName, mac: espMac,
+  config: () => ({ on: store.config.esphome?.on === true, key: store.config.esphome?.encryption || '', name: espName, mac: espMac, bluetooth: store.config.esphome?.bluetooth !== false && bluetoothHeard.able,
     friendlyName: store.config.spotify?.name || 'Jaxels', version: process.env.JAXELS_VERSION || '' }),
   state: () => ({ volume: mutedFrom ?? knownVolume, muted: mutedFrom !== null, alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(), alarms: alarmScreen(), bedtime: store.config.bedtime?.on === true,
     media: announcing.size ? 'announcing' : nowPlaying?.track ? (nowPlaying.playing ? 'playing' : 'paused') : 'idle' }),
@@ -1397,7 +1402,7 @@ async function api(request, response, url) {
     });
     return;
   }
-  if (action === 'GET /api/state') return json(response, 200, { setup: setupState(store.config), settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), sounds: store.sounds(), internet: internet.status(), spotify: { available: spotify.available(), now: spotify.now() }, airplay: { on: Boolean(airplay.port), now: airplay.now() }, mqtt: { connected: haMqtt.connected }, esphome: { connected: esphome.connected, satellite: esphome.satellite }, wakeWords: Object.fromEntries(Object.entries(WAKE_WORDS).map(([word, about]) => [word, { name: about.name }])) });
+  if (action === 'GET /api/state') return json(response, 200, { setup: setupState(store.config), settings: store.publicConfig(), expressions: store.expressions(), alarms: store.alarms(), memory: store.memory(), hasAlarmSound: store.hasSound(), sounds: store.sounds(), internet: internet.status(), spotify: { available: spotify.available(), now: spotify.now() }, airplay: { on: Boolean(airplay.port), now: airplay.now() }, mqtt: { connected: haMqtt.connected }, esphome: { connected: esphome.connected, satellite: esphome.satellite, bluetooth: { able: bluetoothHeard.able, listening: esphome.bluetoothWanted, scanning: bluetoothHeard.scanning && Date.now() - bluetoothHeard.at < 15_000, devices: [...bluetoothSeen.values()].filter((at) => Date.now() - at < 60_000).length, problem: bluetoothHeard.problem } }, wakeWords: Object.fromEntries(Object.entries(WAKE_WORDS).map(([word, about]) => [word, { name: about.name }])) });
   if (action === 'GET /api/alarm-sound') {
     const sound = store.sound(url.searchParams.get('kind') || 'alarm');
     if (!sound) return json(response, 404, { error: 'No custom alarm sound.' });
@@ -1607,6 +1612,26 @@ async function api(request, response, url) {
     if (!loopback(request.socket.remoteAddress)) return json(response, 403, { error: 'Only the Spot answers this.' });
     spotAsks.get(string(input.id, 40))?.({ result: input.result && typeof input.result === 'object' ? input.result : {}, error: string(input.error, 300) });
     return json(response, 200, {});
+  }
+  // Home Assistant's Bluetooth proxy (lib/esphome.mjs): the launcher (BleProxy.java) sends what the Spot heard, about
+  // twice a second while a Home Assistant listens, and asks every few seconds otherwise; the answer says whether to scan.
+  if (action === 'POST /api/bluetooth/heard') {
+    if (!loopback(request.socket.remoteAddress)) return json(response, 403, { error: 'Only the Spot sends this.' });
+    const ads = [];
+    for (const item of Array.isArray(input.ads) ? input.ads.slice(0, 400) : []) {
+      if (!Array.isArray(item) || !/^[0-9A-F]{12}$/i.test(item[0]) || typeof item[3] !== 'string') continue;
+      const data = Buffer.from(item[3], 'base64');
+      if (data.length > 62) continue;
+      ads.push({ address: parseInt(item[0], 16), rssi: Math.max(-127, Math.min(20, Math.round(Number(item[1]) || 0))), type: item[2] === 1 ? 1 : 0, data });
+    }
+    esphome.bluetooth(ads);
+    const now = Date.now();
+    for (const ad of ads) bluetoothSeen.set(ad.address, now);
+    for (const [address, at] of bluetoothSeen) if (now - at > 60_000) bluetoothSeen.delete(address);
+    const able = input.able === true, changed = able !== bluetoothHeard.able;
+    bluetoothHeard = { at: now, scanning: input.scanning === true, able, problem: string(input.problem, 200) };
+    if (changed) applyEsphome(); // Home Assistant reconnects and sees the device as a Bluetooth proxy, or no longer
+    return json(response, 200, { scan: able && store.config.esphome?.on === true && store.config.esphome?.bluetooth !== false && esphome.bluetoothWanted });
   }
   // Join or forget a Wi-Fi network. The password goes to Android and is not kept or logged here.
   if (action === 'POST /api/wifi') {
