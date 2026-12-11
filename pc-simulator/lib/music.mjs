@@ -9,8 +9,9 @@ import { homeBase, HOME_PORTS } from './home-server.mjs';
 
 const VIDEO = /^[\w-]{11}$/;
 // While jaxels uses the relay (lib/internet.mjs), the music service reaches YouTube through the port it names here.
-let relayFor = () => '';
-export function useRelay(get) { relayFor = get; }
+// internetNow: where the internet comes from now (lib/internet.mjs status()), to say so when the relay is the trouble.
+let relayFor = () => '', internetNow = () => null;
+export function useRelay(get, status = () => null) { relayFor = get; internetNow = status; }
 const relayHeader = () => ({ 'X-Jaxels-Relay': relayFor() });
 const clip = (value, max) => String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -27,7 +28,14 @@ const RELAY_TROUBLE = /ProxyError|Unable to connect to proxy|Tunnel connection f
 async function ask(config, path, signal, ms = 20000) {
   try { return await askOnce(config, path, signal, ms); } catch (error) {
     if (signal?.aborted || !error.relayTrouble) throw error;
-    return askOnce(config, path, signal, ms);
+    try { return await askOnce(config, path, signal, ms); } catch (again) {
+      // Set to the relay and no computer passing it on (the music service only says its connection was closed).
+      const now = internetNow();
+      if (again.relayTrouble && now?.route === 'relay' && now.relay !== true) {
+        throw new Error("Music can't reach the internet: Axel is set to get it from a computer over USB (Settings, Wi-Fi: Relay), and no computer is passing it on. Choose Independent there, or start the relay on the computer.");
+      }
+      throw again;
+    }
   }
 }
 

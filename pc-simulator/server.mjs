@@ -432,7 +432,7 @@ async function relayCast(kind, id, request, response) {
   } catch { if (!response.headersSent) response.writeHead(502, headers); response.end(); }
 }
 const internet = createInternet({ config: () => store.config, onChange: (status) => toPages('internet', status), log: (text) => toPages('log', { text }) });
-useRelay(() => internet.forHomeServer());
+useRelay(() => internet.forHomeServer(), () => internet.status());
 useInternetStatus(() => internet.online());
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
   '.png': 'image/png', '.svg': 'image/svg+xml', '.gif': 'image/gif', '.ico': 'image/x-icon' };
