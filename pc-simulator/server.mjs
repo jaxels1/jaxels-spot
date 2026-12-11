@@ -35,7 +35,7 @@ import { callCommand, createSip } from './lib/sip.mjs';
 import { createDashboardProxy, dashboardCommand } from './lib/dashboard.mjs';
 import { createSnapcast } from './lib/snapcast.mjs';
 import { createElsewhere, elsewhereCommand } from './lib/elsewhere.mjs';
-import { createPhotoStore, framePhotos, immichPhoto, photosCommand } from './lib/photos.mjs';
+import { createPhotoStore, framePhotos, homeFolderList, homePhoto, homePhotoFolder, immichPhoto, photosCommand } from './lib/photos.mjs';
 import { applyTodo, homeTodo, homeTodoApply, homeTodoItems, tickTodo, todoCommand } from './lib/todo.mjs';
 import { listReply, routineCommand, sayStep, taughtReply, withRoutine } from './lib/routines.mjs';
 import { calendarLine, calendarView, glanceCalendar, glanceCommand, glanceHome, glanceRadar, glanceTile, glanceToggle, glanceWeather, weatherLine } from './lib/glance.mjs';
@@ -918,7 +918,7 @@ async function turn(session, input) {
       }
     }
     if (quick.photos) {
-      const count = quick.photos.show ? (await framePhotos(photoStore, config, signal)).length : 0;
+      const count = quick.photos.show ? (await framePhotos(photoStore, config, signal)).photos.length : 0;
       if (!quick.photos.show) { emit('photos', { show: false }); quick.reply = '[[nod]] Okay.'; }
       else if (!count) quick.reply = 'There are no photos yet. Add some on your phone: Settings, Photo frame.';
       else { emit('photos', { show: true }); quick.reply = ''; }
@@ -1364,11 +1364,19 @@ async function api(request, response, url) {
     if (what === 'devices') return json(response, 200, { devices: await otherJaxels() });
     return json(response, 400, { error: 'Unknown call action.' });
   }
-  // The photo frame (lib/photos.mjs): the list, one photo, a photo from the phone, and removing them.
-  if (action === 'GET /api/photos') return json(response, 200, { photos: await framePhotos(photoStore, store.config, AbortSignal.timeout(12_000)), kept: photoStore.list().length });
-  const photo = /^\/api\/photos\/(k|i)-([a-f0-9-]{16,36})$/.exec(url.pathname);
+  // The photo frame (lib/photos.mjs): the list, one photo, a photo from the phone, removing and hiding them, and Home
+  // Assistant's media folders for Settings.
+  if (action === 'GET /api/photos') return json(response, 200, { ...await framePhotos(photoStore, store.config, AbortSignal.timeout(12_000)), kept: photoStore.list().length });
+  if (action === 'GET /api/photos/folders') {
+    try { return json(response, 200, { folders: await homeFolderList(store.config.home, url.searchParams.get('at') || '', AbortSignal.timeout(12_000)) }); }
+    catch (error) { return json(response, 400, { error: message(error) }); }
+  }
+  const photo = /^\/api\/photos\/(k|i|h)-([a-f0-9-]{16,36})$/.exec(url.pathname);
   if (request.method === 'GET' && photo) {
-    const found = photo[1] === 'k' ? { type: 'image/jpeg', body: photoStore.read(photo[2]) } : await immichPhoto(store.config.photos.immich, photo[2], AbortSignal.timeout(15_000)).catch(() => null);
+    const signal = AbortSignal.timeout(25_000);
+    const found = photo[1] === 'k' ? { type: 'image/jpeg', body: photoStore.read(photo[2]) }
+      : photo[1] === 'i' ? await immichPhoto(store.config.photos.immich, photo[2], signal).catch(() => null)
+        : await homePhoto(store.config.home, `h-${photo[2]}`, signal).catch(() => null);
     if (!found?.body) { response.writeHead(404, headers); return response.end(); }
     response.writeHead(200, { ...headers, 'content-type': found.type, 'content-length': found.body.length, 'cache-control': 'max-age=3600' });
     return response.end(found.body);
@@ -1378,7 +1386,13 @@ async function api(request, response, url) {
     try {
       if (input.clear === true) photoStore.clear();
       else if (typeof input.remove === 'string') photoStore.remove(input.remove.replace(/^k-/, ''));
-      else photoStore.save(Buffer.from(string(input.jpeg, 1_300_000), 'base64'));
+      else if (typeof input.hide === 'string') {
+        const folder = input.folder === true ? homePhotoFolder(input.hide) : '';
+        if (input.folder === true && !folder) throw new Error('Only photos from Home Assistant come from a folder.');
+        const hidden = photoStore.hide(folder ? { folder } : { photo: input.hide });
+        return json(response, 200, { kept: photoStore.list().length, hidden: hidden.photos.length + hidden.folders.length });
+      } else if (input.unhide === true) photoStore.unhide();
+      else photoStore.save(Buffer.from(string(input.jpeg, 1_300_000), 'base64'), string(input.taken, 10));
       return json(response, 200, { kept: photoStore.list().length });
     } catch (error) { return json(response, 400, { error: message(error), kept: photoStore.list().length }); }
   }

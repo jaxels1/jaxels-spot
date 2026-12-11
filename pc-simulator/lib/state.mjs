@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { builtins, clamp, expressionName } from '../public/eye-dsl.mjs';
 import { normalizeAnimation } from '../public/animation-dsl.mjs';
 import { homeUrl } from './home-assistant.mjs';
+import { albumIds } from './photos.mjs';
 import { nextDue, tidyRepeat } from './alarms.mjs';
 import { cleanLists } from './todo.mjs';
 import { icalUrl } from './ical.mjs';
@@ -52,8 +53,8 @@ export const defaults = {
   soundPack: 'jaxels',
   // How loud the voice is next to music and sounds, in percent (20–100).
   voiceLevel: 100,
-  // The photo frame (lib/photos.mjs): photos when idle, from the phone and/or an Immich album.
-  photos: { on: false, after: 5, every: 20, clock: true, immich: { url: '', key: '', album: '' } },
+  // The photo frame (lib/photos.mjs): photos when idle, from the phone, Immich albums and Home Assistant's media.
+  photos: { on: false, after: 5, every: 20, clock: true, memories: true, immich: { url: '', key: '', album: '' }, home: { on: false, folders: '', skip: '' } },
   // How loud an alarm or timer rings (public/ring.mjs): 0 the speaker's volume, else that percent while it rings
   // (an alarm set to 70 wakes you even if the speaker was turned down to 10 last night).
   ring: { alarm: 0, timer: 0 },
@@ -189,9 +190,13 @@ export function openStore(directory) {
       next.photos.after = Math.min(120, Math.max(1, Math.round(Number(next.photos.after)) || 5));
       next.photos.every = Math.min(600, Math.max(5, Math.round(Number(next.photos.every)) || 20));
       next.photos.immich.url = string(next.photos.immich.url, 200).trim();
-      next.photos.immich.album = string(next.photos.immich.album, 64).trim();
+      next.photos.immich.album = albumIds(next.photos.immich.album).join('\n') || string(next.photos.immich.album, 64).trim();
+      next.photos.memories = next.photos.memories !== false;
+      next.photos.home = { on: next.photos.home?.on === true, folders: string(next.photos.home?.folders, 2000).split(/\n/).map((l) => l.trim()).filter(Boolean).slice(0, 10).join('\n'),
+        skip: string(next.photos.home?.skip, 1000).split(/\n/).map((l) => l.trim()).filter(Boolean).slice(0, 30).join('\n') };
+      if (next.photos.home.folders.split('\n').some((line) => /(^|\/)\.\.(\/|$)/.test(line))) throw new Error('A Home Assistant folder cannot go up with "..".');
       if (next.photos.immich.url && !/^https?:\/\/[^\s/]+/i.test(next.photos.immich.url)) throw new Error('Enter Immich as an address like http://192.168.1.20:2283.');
-      if (next.photos.immich.album && !/^[a-f0-9-]{36}$/i.test(next.photos.immich.album)) throw new Error("The album id is the long code at the end of the album's address in Immich.");
+      if (next.photos.immich.album && !albumIds(next.photos.immich.album).length) throw new Error("The album id is the long code at the end of the album's address in Immich.");
       next.voiceLevel = Math.round(Math.min(100, Math.max(20, Number(next.voiceLevel) || 100)));
       next.dashboards = (Array.isArray(next.dashboards) ? next.dashboards : []).slice(0, 8).map((d) => ({ name: String(d?.name || '').trim().slice(0, 40), path: String(d?.path || '').trim().replace(/^\/+/, '').slice(0, 120) }))
         .filter((d) => d.name && /^[\w./?=&-]+$/.test(d.path));

@@ -41,6 +41,47 @@ async function call(home, path, { method = 'GET', body, signal, raw = false } = 
   return raw ? response : response.json();
 }
 
+/**
+ * One WebSocket conversation with Home Assistant, for what its REST API does not offer (browsing its media):
+ * { ask(type, fields) → Promise<result>, close() }. Every answer waits at most 10 seconds; the token is sent only once
+ * Home Assistant asks for it.
+ */
+export function homeSession(home, signal) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(endpoint(home.url, 'api/websocket').replace(/^http/, 'ws'));
+    const waiting = new Map();
+    let next = 1, open = false;
+    const close = () => { try { ws.close(); } catch {} for (const [, w] of waiting) { clearTimeout(w.timer); w.reject(new Error('Home Assistant closed the connection.')); } waiting.clear(); };
+    const abort = () => { close(); if (!open) reject(new Error('Home Assistant call cancelled.')); };
+    signal?.addEventListener('abort', abort, { once: true });
+    const start = setTimeout(() => { close(); reject(new Error('Home Assistant did not answer in time.')); }, TIMEOUT_MS + 4000);
+    ws.onerror = () => { clearTimeout(start); close(); if (!open) reject(new Error('Home Assistant could not be reached. Is the address right?')); };
+    ws.onclose = () => close();
+    ws.onmessage = ({ data }) => {
+      let message; try { message = JSON.parse(data); } catch { return; }
+      if (message.type === 'auth_required') ws.send(JSON.stringify({ type: 'auth', access_token: home.key }));
+      else if (message.type === 'auth_invalid') { clearTimeout(start); close(); reject(new Error('Home Assistant did not accept the token.')); }
+      else if (message.type === 'auth_ok') {
+        clearTimeout(start); open = true;
+        resolve({
+          ask(type, fields = {}) {
+            return new Promise((done, fail) => {
+              const id = next++;
+              const timer = setTimeout(() => { waiting.delete(id); fail(new Error('Home Assistant did not answer in time.')); }, 10_000);
+              waiting.set(id, { resolve: done, reject: fail, timer });
+              ws.send(JSON.stringify({ id, type, ...fields }));
+            });
+          },
+          close() { signal?.removeEventListener('abort', abort); close(); },
+        });
+      } else if (message.type === 'result' && waiting.has(message.id)) {
+        const w = waiting.get(message.id); waiting.delete(message.id); clearTimeout(w.timer);
+        if (message.success) w.resolve(message.result); else w.reject(new Error(message.error?.message || 'Home Assistant refused that.'));
+      }
+    };
+  });
+}
+
 // The house's cameras and other entities, read again after five minutes.
 let known = { key: '', at: 0, states: null };
 async function states(home, signal) {

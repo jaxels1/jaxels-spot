@@ -1322,7 +1322,7 @@ const videoScreen = !remote && $('video-screen') ? createVideoScreen({ element: 
 // The photo frame (public/photos.mjs, lib/photos.mjs).
 let photosAsked = false;
 const photosOn = () => state.settings?.photos?.on === true;
-const photoFrame = !remote && $('photo-frame') ? createPhotoFrame({ element: $('photo-frame'), fetchJson: (path) => api(path), settings: () => state.settings?.photos || {}, log,
+const photoFrame = !remote && $('photo-frame') ? createPhotoFrame({ element: $('photo-frame'), fetchJson: (path) => api(path), post: (path, input) => api(path, input), settings: () => state.settings?.photos || {}, log,
   onTap: () => { photosAsked = false; lastInteraction = performance.now(); updateFace(true); } }) : null;
 // Glance screens (public/glance.mjs, lib/glance.mjs) over the face.
 const glance = !remote && $('glance') ? createGlance({ element: $('glance'), fetchJson: (path) => api(path), post: (path, input) => api(path, input), log,

@@ -778,18 +778,78 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     const p = state.settings?.photos;
     if (!p) return;
     $('photos-on').checked = p.on; $('photos-after').value = p.after; $('photos-every').value = p.every; $('photos-clock').checked = p.clock !== false;
-    $('immich-url').value = p.immich?.url || ''; $('immich-album').value = p.immich?.album || '';
+    $('immich-url').value = p.immich?.url || ''; $('immich-album').value = String(p.immich?.album || '').split(String.fromCharCode(10)).join(', ');
     $('immich-key').placeholder = p.immich?.hasKey ? 'Saved; type to replace' : '';
-    try { const { kept, photos } = await api('photos'); $('photos-count').textContent = `${kept} photo${kept === 1 ? '' : 's'} kept on the Spot${photos.length > kept ? `, ${photos.length - kept} from Immich` : ''}.`; } catch {}
+    $('photos-home').checked = p.home?.on === true; $('photos-home-folders').value = p.home?.folders || ''; $('photos-home-skip').value = p.home?.skip || '';
+    $('photos-memories').checked = p.memories !== false;
+    try {
+      const { counts = {}, memories = [], errors = {} } = await api('photos');
+      const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+      const parts = [`${plural(counts.kept || 0, 'photo')} kept on the Spot`];
+      if (p.immich?.album) parts.push(`${counts.immich || 0} from Immich${errors.immich ? ` (${errors.immich})` : ''}`);
+      if (p.home?.on) parts.push(`${counts.home || 0} from Home Assistant${errors.home ? ` (${errors.home})` : ''}`);
+      $('photos-count').textContent = `${parts.join(', ')}.${memories.length ? ` ${plural(memories.length, 'photo')} from today's date in earlier years.` : ''}`;
+      $('photos-hidden').textContent = counts.hidden ? `Hidden from the frame: ${counts.hidden}.` : '';
+      $('photos-unhide').hidden = !counts.hidden;
+    } catch {}
   }
+  // Home Assistant's media folders, two levels deep, to pick from.
+  $('photos-home-browse').addEventListener('click', async () => {
+    const pick = $('photos-home-pick');
+    note('Asking Home Assistant…', false, 'photos-result');
+    try {
+      const top = (await api('photos/folders')).folders || [];
+      const options = [];
+      for (const folder of top.slice(0, 30)) {
+        options.push(new Option(folder.path, folder.path));
+        const inside = await api(`photos/folders?at=${encodeURIComponent(folder.path)}`).then((answer) => answer.folders || [], () => []);
+        for (const child of inside.slice(0, 40)) options.push(new Option(child.path, child.path));
+      }
+      pick.replaceChildren(...options); pick.hidden = $('photos-home-add').hidden = !options.length;
+      note(options.length ? `${options.length} folder${options.length === 1 ? '' : 's'} in Home Assistant's media.` : 'Home Assistant has no folders in its media yet.', false, 'photos-result');
+    } catch (error) { note(error.message, true, 'photos-result'); }
+  });
+  $('photos-home-add').addEventListener('click', () => {
+    const chosen = $('photos-home-pick').value, box = $('photos-home-folders');
+    const lines = box.value.split(String.fromCharCode(10)).map((line) => line.trim()).filter(Boolean);
+    if (chosen && !lines.includes(chosen)) box.value = [...lines, chosen].join(String.fromCharCode(10));
+  });
+  $('photos-unhide').addEventListener('click', async () => { await api('photos', { unhide: true }); await showPhotos(); note('Every hidden photo shows again.', false, 'photos-result'); });
   form('photos-form', async () => {
     const key = $('immich-key').value.trim();
     await save({ photos: { on: $('photos-on').checked, after: Number(value('photos-after')), every: Number(value('photos-every')), clock: $('photos-clock').checked,
-      immich: { url: value('immich-url'), album: value('immich-album'), ...(key ? { key } : {}) } } });
+      memories: $('photos-memories').checked, immich: { url: value('immich-url'), album: value('immich-album'), ...(key ? { key } : {}) },
+      home: { on: $('photos-home').checked, folders: $('photos-home-folders').value, skip: $('photos-home-skip').value } } });
     $('immich-key').value = '';
     await showPhotos();
     note(state.settings.photos.on ? `Photos after ${state.settings.photos.after} idle minutes.` : 'The photo frame is off.', false, 'photos-result');
   }, 'photos-result');
+  // The day a photo was taken, for On this day: the camera's own date in the JPEG (Exif DateTimeOriginal), else a date in
+  // its file name (IMG_20171210_…), else none. Read here, before the photo is made smaller and loses it.
+  async function takenDay(file) {
+    const fromName = /(?:^|\D)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])(?=\D|$|\d{6}(?:\D|$))/.exec(file.name || '');
+    const named = fromName ? `${fromName[1]}-${fromName[2]}-${fromName[3]}` : '';
+    try {
+      const view = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+      if (view.getUint16(0) !== 0xffd8) return named;
+      for (let at = 2; at + 4 < view.byteLength;) {
+        const marker = view.getUint16(at), size = view.getUint16(at + 2);
+        if (marker === 0xffe1 && view.getUint32(at + 4) === 0x45786966) { // "Exif"
+          const tiff = at + 10, little = view.getUint16(tiff) === 0x4949;
+          const u16 = (o) => view.getUint16(tiff + o, little), u32 = (o) => view.getUint32(tiff + o, little);
+          const tag = (ifd, wanted) => { const n = u16(ifd); for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; if (u16(e) === wanted) return e; } return 0; };
+          const text = (entry) => { let t = ''; for (let i = 0; i < 19; i++) t += String.fromCharCode(view.getUint8(tiff + u32(entry + 8) + i)); return t; };
+          const ifd0 = u32(4), sub = tag(ifd0, 0x8769), original = sub ? tag(u32(sub + 8), 0x9003) : 0, plain = tag(ifd0, 0x0132);
+          const found = /^(\d{4}):(\d{2}):(\d{2})/.exec(original ? text(original) : plain ? text(plain) : '');
+          if (found && found[1] !== '0000') return `${found[1]}-${found[2]}-${found[3]}`;
+          return named;
+        }
+        if ((marker & 0xff00) !== 0xff00 || marker === 0xffda) break;
+        at += 2 + size;
+      }
+    } catch {}
+    return named;
+  }
   // Each photo is drawn 720 pixels across (the screen is 480) as a JPEG here, so the Spot keeps a small file.
   $('photos-add').addEventListener('change', async (event) => {
     const files = [...event.target.files];
@@ -804,7 +864,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
         const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', .85));
         const data = new Uint8Array(await blob.arrayBuffer());
         let text = ''; for (let i = 0; i < data.length; i += 32768) text += String.fromCharCode(...data.subarray(i, i + 32768));
-        await api('photos', { jpeg: btoa(text) });
+        await api('photos', { jpeg: btoa(text), taken: await takenDay(file) });
         added++;
         note(`Added ${added} of ${files.length}…`, false, 'photos-result');
       } catch (error) { note(`${file.name}: ${error.message}`, true, 'photos-result'); }

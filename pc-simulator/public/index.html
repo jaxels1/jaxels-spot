@@ -273,8 +273,15 @@
             <p class="span-2 field-note"><span id="photos-count">No photos yet.</span> Each is made 720 pixels across here first, then kept on the Spot only. <button id="photos-clear" class="text-button" type="button">Remove all</button></p>
             <label>Immich address<input id="immich-url" type="url" maxlength="200" placeholder="http://192.168.1.20:2283" spellcheck="false"></label>
             <label>Immich API key<input id="immich-key" type="password" maxlength="200" autocomplete="off"></label>
-            <label class="span-2">Immich album id<input id="immich-album" maxlength="64" placeholder="the code at the end of the album's address" spellcheck="false"></label>
-            <p class="span-2 field-note">Say “show my photos” or “stop the photos”. A tap brings the eyes back.</p>
+            <label class="span-2">Immich albums: their ids or addresses, separated by commas<input id="immich-album" maxlength="1000" placeholder="the code at the end of the album's address" spellcheck="false"></label>
+            <label class="check span-2"><input id="photos-home" type="checkbox"> Photos from Home Assistant's media (Media in its sidebar), through the Home Assistant connection in these settings</label>
+            <label class="span-2">Home Assistant folders, one a line, with what is under them (none: all of its media)<textarea id="photos-home-folders" rows="2" maxlength="2000" spellcheck="false" placeholder="Photos&#10;Family/2019"></textarea></label>
+            <div class="span-2 actions"><select id="photos-home-pick" aria-label="Home Assistant's folders" hidden></select><button id="photos-home-add" class="text-button" type="button" hidden>Add this folder</button><button id="photos-home-browse" class="text-button" type="button">List Home Assistant's folders</button></div>
+            <label class="span-2">Leave out folders named, one a line (* for any letters)<textarea id="photos-home-skip" rows="2" maxlength="1000" spellcheck="false" placeholder="Screenshots&#10;*backup*"></textarea></label>
+            <p class="span-2 field-note">Folders a NAS keeps for itself (@eaDir, #recycle, snapshots, trash) are always left out.</p>
+            <label class="check span-2"><input id="photos-memories" type="checkbox"> On this day: about once an hour, photos taken on today's date in earlier years come first</label>
+            <p class="span-2 field-note"><span id="photos-hidden"></span> <button id="photos-unhide" class="text-button" type="button" hidden>Show them again</button></p>
+            <p class="span-2 field-note">Say “show my photos” or “stop the photos”. A tap brings the eyes back; press and hold a photo to hide it.</p>
             <div class="actions span-2"><button class="primary" type="submit">Save</button></div>
             <p id="photos-result" class="span-2 field-note" role="status"></p>
           </form>
