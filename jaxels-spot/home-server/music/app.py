@@ -160,7 +160,7 @@ def top_match(top):
 # YouTube Music's own lyrics first, timed line by line when it has the timing (from the song's watch page), then
 # LRCLIB (lrclib.net: free, no key; asked by title, artist and length), then either one's words without timing.
 LRCLIB = "https://lrclib.net/api/get"
-AGENT = "jaxels music (https://github.com/jaxels1/jaxels-spot)"
+AGENT = "jaxels music (https://github.com/jaxels1/axel-spot)"
 lyrics_cache, lyrics_lock = {}, threading.Lock()
 LRC_LINE = re.compile(r"^\[(\d+):(\d+(?:\.\d+)?)\](.*)$")
 

@@ -50,7 +50,7 @@ not, the host swaps to its disk and stops answering (see "If the server runs out
    ```sh
    apt update && apt install -y docker.io docker-compose curl
    mkdir -p /opt/jaxels && cd /opt/jaxels
-   curl -fsSLO https://raw.githubusercontent.com/jaxels1/jaxels-spot/main/jaxels-spot/home-server/compose.yaml
+   curl -fsSLO https://raw.githubusercontent.com/jaxels1/axel-spot/main/jaxels-spot/home-server/compose.yaml
    ```
 
    Debian's Docker uses `docker-compose` (with a dash) in the steps below.

@@ -35,7 +35,7 @@ LAUNCHER = ROOT / 'launcher'
 BRAIN = ROOT.parent / 'pc-simulator'
 WORK = ROOT.parent.parent / 'work'
 PACKAGE = 'com.jaxels.spot'
-REPO = 'jaxels1/jaxels-spot'
+REPO = 'jaxels1/axel-spot'
 ABI = 'armeabi-v7a'
 WAKE_MODELS = ('hey_computer.onnx', 'computer_v2.onnx', 'alexa.onnx', 'jarvis.onnx', 'hey_nabu.onnx', 'ok_nabu.onnx', 'ok_computer.onnx',
                'hey_friday.onnx', 'hey_house.onnx', 'wheatley.onnx', 'glados.onnx', 'marvin.onnx')  # WakeWord.WORDS
