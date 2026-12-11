@@ -28,7 +28,7 @@ PRIVILEGED = {'INSTALL_PACKAGES', 'REBOOT', 'SHUTDOWN', 'STATUS_BAR', 'WRITE_SEC
 RUNTIME = {'RECORD_AUDIO', 'CAMERA', 'ACCESS_FINE_LOCATION'}  # granted at first boot by default-permissions (location: the Wi-Fi picker's list)
 ORDINARY = {'INTERNET', 'ACCESS_NETWORK_STATE', 'ACCESS_WIFI_STATE', 'MODIFY_AUDIO_SETTINGS', 'WAKE_LOCK',
             'FOREGROUND_SERVICE', 'RECEIVE_BOOT_COMPLETED', 'REQUEST_INSTALL_PACKAGES', 'CHANGE_WIFI_STATE',
-            'CHANGE_WIFI_MULTICAST_STATE', 'WRITE_SETTINGS'}  # WRITE_SETTINGS: an app-op a preinstalled app holds
+            'CHANGE_WIFI_MULTICAST_STATE', 'WRITE_SETTINGS', 'BLUETOOTH', 'BLUETOOTH_ADMIN'}  # WRITE_SETTINGS: an app-op a preinstalled app holds
 
 
 def entry(name, compress=True, mode=0o644):
