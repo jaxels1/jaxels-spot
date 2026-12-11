@@ -3,27 +3,35 @@
 // start means reading it all again. Measured on the Spot, Dec 6 2026, in one long conversation with granite4:tiny-h:
 // first words in 1.9–2.2 s when only the new question was read, 20.7–24.5 s on the turns where the oldest entry had
 // been cut off (the old rule cut one entry on every turn past 35). So entries are only ever added at the end, and the
-// conversation is cut rarely and by a lot: past HISTORY_CHARS, only the newest KEEP_CHARS stay.
-export const HISTORY_CHARS = 12000, KEEP_CHARS = 4000;
+// conversation is cut rarely and by a lot: past HISTORY_CHARS, only the newest KEEP_CHARS stay, without the notes that
+// only said how to answer a question already answered (hint: true), which would be read again for nothing. Reading the
+// rest again took 19.4 s for 2,908 tokens (Dec 10 2026), and the home model is let go first (server.mjs letGoHome,
+// about 55 s more), so a home conversation is cut later (HOME_CHARS: about 5,800 tokens with the instructions, of the
+// 8,192 it holds), and also while nobody talks to it once past QUIET_CHARS (server.mjs keepNotesRead): a question
+// rarely waits for that.
+export const HISTORY_CHARS = 12000, HOME_CHARS = 22000, QUIET_CHARS = 8000, KEEP_CHARS = 4000;
 
 const size = (item) => JSON.stringify(item).length;
 
-/** history, or its newest part when it has grown past HISTORY_CHARS; the part starts at something you said. */
+/** history, or its newest part when it has grown past limit, at least the last thing asked and its answer; the part
+ * starts at something you said. */
 export function trimmed(history, limit = HISTORY_CHARS, keep = KEEP_CHARS) {
   let total = 0;
   for (const item of history) total += size(item);
   if (total <= limit) return history;
-  let start = history.length, kept = 0;
-  while (start > 0 && kept + size(history[start - 1]) <= keep) kept += size(history[--start]);
-  while (start < history.length && (history[start].role !== 'user' || history[start].note)) start++;
-  return history.slice(start);
+  const said = history.filter((item) => !item.hint);
+  let start = said.length, kept = 0;
+  while (start > 0 && kept + size(said[start - 1]) <= keep) kept += size(said[--start]);
+  start = Math.min(start, Math.max(0, said.findLastIndex((item) => item.role === 'user' && !item.note)));
+  while (start < said.length && (said[start].role !== 'user' || said[start].note)) start++;
+  return said.slice(start);
 }
 
 /** The conversation without tool calls and results, for a model other than the one it was held with (their tool call
  * formats differ): what was said stays. */
 export function textOnly(history) {
   return history.flatMap((item) => {
-    if (item.role === 'tool') return [];
+    if (item.role === 'tool' || item.hint) return [];
     if (item.role === 'assistant') return item.text ? [{ role: 'assistant', text: item.text, calls: [] }] : [];
     return item.audio ? [] : [{ role: 'user', text: item.text, ...(item.note ? { note: true } : {}) }];
   });

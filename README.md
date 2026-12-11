@@ -10,7 +10,7 @@ buttons and updates itself from this repository's releases.
 - **Releases:** each one carries `jaxels-spot.apk` and `jaxels-spot.json` (read by the Spot's updater), the TWRP flash
   zip, the uninstall zip and the third-party notices.
 
-**Status: beta.** Every release before v1.0.0 is a beta. The current one is v0.5.4 (beta).
+**Status: beta.** Every release before v1.0.0 is a beta. The current one is v0.5.5 (beta).
 
 ## In use
 
@@ -24,7 +24,7 @@ The Spot's round screen, from the simulator (the same page the Spot runs), and t
 
 ## Features
 
-- **Its own assistant:** cloud AI or your own home server (Local mode), with web search. It works with or without Home Assistant. Quick requests (timers, volume, music, time) are answered with no AI at all.
+- **Its own assistant:** cloud AI or your own home server (Local mode), with web search. It works with or without Home Assistant. Quick requests (timers, volume, music, time) are answered with no AI at all. Spoken answers start sooner: what you said is written down in the pause after you stop, a finished request goes ahead without waiting out the pause, and the answer starts speaking at its first natural break. On a home server, the model reads what goes before your next question while it says the last answer, so it only has to read your question.
 - **Live eyes** that react while it listens and talks.
 - **Wake words:** 12 included (Hey Computer, Computer, Alexa, Jarvis, Hey Nabu, Okay Nabu, OK Computer, Hey Friday, Hey House, Wheatley, GLaDOS, Marvin). Two can listen at once, and the second can use the other assistant (home server or cloud) or Home Assistant's own Assist. While an alarm or timer rings, just say "stop", no wake word needed.
 - **Routines taught by voice:** "When I say movie time, set the volume to 3 and play ocean sounds." Then say "movie time". Routines can also be listed and forgotten by voice.

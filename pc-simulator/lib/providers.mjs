@@ -103,13 +103,33 @@ function compatibleMessages(history, system, ollama) {
   })];
 }
 
+// Qwen3's hybrid models reason at length before answering unless told not to: far too slow for speech on a CPU.
+const thinkOff = (p) => /^qwen3(?!.*instruct)/i.test(p.model) ? { think: false } : {};
+
+/** Has a home model (Ollama) read history ahead of the next question, stopping where it would answer: what it read is
+ * kept, so a request that carries on from there reads only what is new (server.mjs readAhead). The request is built
+ * as compatible() builds it, so both read the same thing. Returns the tokens read and how long that took. */
+export async function readAhead(p, history, system, tools, signal) {
+  const response = await post(endpoint(p.url, 'api/chat'), {
+    model: p.model, messages: compatibleMessages(history, system, true), stream: false, ...thinkOff(p),
+    options: { num_predict: 1 }, keep_alive: -1, ...(tools.length ? { tools: openTools(tools) } : {}),
+  }, bearer(p.key), signal);
+  const answer = await response.json();
+  return { read: answer.prompt_eval_count || 0, kept: answer.prompt_eval_cached_count, readMs: (answer.prompt_eval_duration || 0) / 1e6 };
+}
+
+/** Has Ollama let the home model go now (keep_alive 0), with all it remembered (server.mjs letGoHome). */
+export async function letGo(p, signal) {
+  const response = await post(endpoint(p.url, 'api/generate'), { model: p.model, keep_alive: 0 }, bearer(p.key), signal);
+  await response.text();
+}
+
 async function compatible(p, history, system, tools, emit, signal) {
   const local = p.name === 'ollama';
   const url = endpoint(p.name === 'openai' ? OPENAI : p.url, local ? 'api/chat' : 'chat/completions');
   const response = await post(url, {
     model: p.model, messages: compatibleMessages(history, system, local), stream: true,
-    // Qwen3's hybrid models reason at length before answering unless told not to: far too slow for speech on a CPU.
-    ...(local && /^qwen3(?!.*instruct)/i.test(p.model) ? { think: false } : {}),
+    ...(local ? thinkOff(p) : {}),
     // A cap on one reply: a small model can run on without end (a tool call it writes is not shown while it writes,
     // so that looked like 90 s of nothing). 600 tokens is a long story; a normal answer is 20 to 60.
     ...(local ? { options: { num_predict: 600 } } : {}),
@@ -121,8 +141,8 @@ async function compatible(p, history, system, tools, emit, signal) {
   let text = '', usage;
   const calls = [];
   for await (const chunk of streamEvents(response, local ? 'lines' : 'sse')) {
-    // Ollama's last line gives the prompt's size and how long reading it took (short when it remembered most of it).
-    if (local && chunk.done && Number.isFinite(chunk.prompt_eval_count)) usage = { read: chunk.prompt_eval_count, readMs: (chunk.prompt_eval_duration || 0) / 1e6 };
+    // Ollama's last line gives the prompt's size, how much of it was remembered (newer Ollama) and how long reading it took.
+    if (local && chunk.done && Number.isFinite(chunk.prompt_eval_count)) usage = { read: chunk.prompt_eval_count, readMs: (chunk.prompt_eval_duration || 0) / 1e6, kept: chunk.prompt_eval_cached_count };
     const update = local ? chunk.message : chunk.choices?.[0]?.delta;
     // Small home models write markdown even when told not to; its marks would be read out or shown.
     const words = typeof update?.content === 'string' && (local ? update.content.replace(/[*#`]+/g, '') : update.content);

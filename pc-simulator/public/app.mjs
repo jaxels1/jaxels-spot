@@ -1,7 +1,7 @@
 import { native, onSpot, remote, spot, uuid } from './spot.mjs';
 import { qrMatrix } from './qr.mjs';
 import { AudioIO, base64, rms } from './audio.mjs';
-import { heard, nearGate, voiceLevel } from './endpoint.mjs';
+import { EARLY_MS, heard, nearGate, soundsFinished, voiceLevel } from './endpoint.mjs';
 import { builtins, clamp } from './eye-dsl.mjs';
 import { DEFAULT_REACTION_MS, ExpressionLifecycle } from './expression-lifecycle.mjs';
 import { installCompanion } from './companion.mjs';
@@ -470,6 +470,35 @@ function onMic(bytes) {
   const counts = now >= chimeUntil;
   if (counts && !capture.followUp) voiceLevel(capture, power, state.settings.vad);
   if (heard(capture, power, now, capture.followUp ? nearGate(state.settings.vad, lastVoice) : state.settings.vad, counts)) void finishCapture();
+  else if (!capture.native) hearEarly(capture, now);
+}
+
+// After a short quiet, what was said so far is written down already (EARLY_MS, endpoint.mjs). Nothing said after it:
+// the turn uses those words without waiting for them, and a request that sounds finished ends listening right there.
+// More said: it is written down again at the next quiet. One at a time, so the home server is not asked twice at once.
+function joined(chunks) {
+  const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
+  let offset = 0; for (const chunk of chunks) { bytes.set(new Uint8Array(chunk), offset); offset += chunk.byteLength; }
+  return bytes;
+}
+/** The second wake word can ask the other assistant (lib/wake-words.mjs); the turn is told so in submit(). */
+function secondAssistant() {
+  const second = wokenBy.index === 1 ? state.settings?.wakeWords?.second : 'same';
+  return second && second !== 'same' ? { assistant: second } : {};
+}
+function hearEarly(recording, now) {
+  if (!recording.spoke || recording.early === false || recording.hearing || now - recording.lastSpeech < EARLY_MS) return;
+  if (recording.early?.lastSpeech === recording.lastSpeech) return;
+  const lastSpeech = recording.lastSpeech, id = uuid();
+  recording.hearing = true;
+  api('hear', { id, audio: base64(joined(recording.chunks)), ...secondAssistant() })
+    .then((result) => {
+      recording.hearing = false;
+      if (result.skip || result.error) { recording.early = false; return; }
+      if (capture !== recording || recording.lastSpeech !== lastSpeech) return;
+      recording.early = { id, lastSpeech };
+      if (soundsFinished(result.text)) void finishCapture();
+    }, () => { recording.hearing = false; recording.early = false; });
 }
 
 function bubble(side, initial = '') {
@@ -624,9 +653,8 @@ async function finishCapture() {
     // A wake the check turned away asks nothing (heardWakePhrase); a slow check lets it through after 3.5 s.
     if (recording.wakeCheck && !(await Promise.race([recording.wakeCheck, new Promise((done) => setTimeout(done, 3500, true))]))) { setMode('idle'); return; }
     if (!recording.chunks.length) throw new Error('No microphone audio was captured.');
-    const waveform = new Uint8Array(recording.chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
-    let offset = 0; for (const chunk of recording.chunks) { waveform.set(new Uint8Array(chunk), offset); offset += chunk.byteLength; }
-    await submit({ audio: base64(waveform), ...(recording.followUp ? { followUp: true } : {}) });
+    const early = recording.early && recording.early.lastSpeech === recording.lastSpeech ? { early: recording.early.id } : {};
+    await submit({ audio: base64(joined(recording.chunks)), ...early, ...(recording.followUp ? { followUp: true } : {}) });
   } catch (error) { note(error.message, true); setMode('idle'); }
 }
 

@@ -44,3 +44,22 @@ export function heard(capture, power, now, gate, counts = true) {
   const pause = capture.pause || 720;
   return now - capture.lastSpeech > pause || now - capture.lastLoud > pause + SOFT_EXTRA_MS;
 }
+
+// After this much quiet, what was said so far goes to be written down already (POST /api/hear, server.mjs hearEarly):
+// the home server's Whisper takes about 0.7 s, so its answer is back at about 1 s of quiet, before the 1.3 s wait ends.
+export const EARLY_MS = 300;
+
+// Words a request does not end on: it is still going ("play…", "set a timer for…", "what's the weather in…").
+const GOES_ON = /(?:^|\s)(?:a|an|the|my|your|our|their|his|her|its|this|that|some|to|for|of|in|on|at|by|from|with|about|into|onto|and|or|but|so|because|if|than|then|play|put|set|turn|switch|call|text|show|tell|add|remind|called|named|um+|uh+|er+|erm|hmm+|like,)$/i;
+// What Whisper writes for a moment with nothing said (as NOTHING_SAID in server.mjs).
+const NOTHING = /^\W*(?:you|thank you|thanks|thanks for watching|bye|okay|ok|um+|uh+|hmm+|mm+)\W*$/i;
+
+/** Whether words written down after a short quiet sound like a whole request, so listening can end there instead of
+ * after the full wait. Whisper puts a full stop or question mark at the end of a finished sentence and three dots on
+ * one that trails off; a request that ends on "to", "the" or "play" is still going. */
+export function soundsFinished(text) {
+  const words = String(text || '').trim();
+  if (!words || NOTHING.test(words) || /(?:\.\.\.|…|[,;:\-–—])$/.test(words)) return false;
+  const bare = words.replace(/[.?!"'”’)\]]+$/, '').trim();
+  return Boolean(bare) && !GOES_ON.test(bare);
+}

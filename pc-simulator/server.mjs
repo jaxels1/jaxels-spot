@@ -6,7 +6,8 @@ import { homedir, networkInterfaces } from 'node:os';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openStore, string } from './lib/state.mjs';
-import { complete, getProvider, listModels, parseArguments } from './lib/providers.mjs';
+import { complete, getProvider, listModels, parseArguments, letGo, readAhead } from './lib/providers.mjs';
+import { CUE_PATTERN, sentenceQueue } from './lib/sentences.mjs';
 import { animationPrompt, createExecutor, demoAnswer, hesitationPrompt, lengthPrompt, localPerformancePrompt, localSearchPrompt, performancePrompt, screenPrompt, searchPrompt, spokenTime, stallLine, timePrompt, toolFits, toolsFor } from './lib/tools.mjs';
 import { cueFilter, parseCue } from './public/performance.mjs';
 import { builtins } from './public/eye-dsl.mjs';
@@ -15,7 +16,7 @@ import { openVosk, recordingWav, speech, transcribe } from './lib/media.mjs';
 import { checkHome, cloudTrouble, homeBase, homeOn, homeParts, rest, useInternetStatus, withHome } from './lib/home-server.mjs';
 import { openRealtime } from './lib/realtime.mjs';
 import { confirmation, musicCommand, plain, quickCommand, spokenDuration, spokenWhen, withoutWake } from './lib/quick.mjs';
-import { quickNote, textOnly, trimmed } from './lib/conversation.mjs';
+import { HOME_CHARS, QUIET_CHARS, quickNote, textOnly, trimmed } from './lib/conversation.mjs';
 import { deviceCommand, volumeFor, volumeLevel } from './lib/device.mjs';
 import { findPicture, sendPicture } from './lib/pictures.mjs';
 import { stepLine, stepsCommand, stepsFrom } from './lib/steps.mjs';
@@ -503,10 +504,18 @@ function systemPrompt(config, local, voiced, clock = '', now = '') {
   return `${config.personality}\nUse tools for real actions.${local ? ' Most questions need no tool: answer them in words. Call a tool only when the question asks for exactly what that tool does.' : ''} To play music, call play_music; never say music is playing unless play_music returned it. For arithmetic, call calculate. ${FOLLOW_ON}${hesitationPrompt} ${local ? `${localPerformancePrompt()} ${localSearchPrompt}` : `${animationPrompt(config)} ${performancePrompt()} ${searchPrompt}`}${voiced ? ` ${screenPrompt}` : ''} ${timePrompt} ${lengthPrompt} Ask for a place if weather is ambiguous. Do not guess a tool result.${replyLanguage(config)} ${local ? 'A note before each question gives the local date and time and what is going on: use it only when it is needed, never repeat it. Your answers are spoken aloud: plain sentences only, no markdown, asterisks or emoji.' : `${clock}${now ? ` ${now}` : ''}`}`;
 }
 
-// The home model reads its instructions and tools (about 2,100 tokens) in 6 to 17 s on the home server's CPU, and
+// The home model reads its instructions and tools (about 2,200 tokens) in 8 to 19 s on the home server's CPU, and
 // remembers them while it stays loaded: a question after that is read in under a second (measured Dec 8 2026). So the
 // brain has it read them before anyone asks: when it starts, and whenever the model is found not loaded (the home
 // server restarted). It looks once a minute (GET /api/ps, which changes nothing).
+// granite4 is a hybrid model: it carries on only from where a request stopped, and a request stops where the model
+// was about to answer. Warmed with "Hello.", the first question still read 7.8 s, as it did after each cut of a long
+// conversation (20.7 to 24.5 s on the Spot, Dec 6 2026). So every conversation starts with a note and a short answer
+// (AHEAD): the warm-up reads the note and stops where the answer starts, and the first question carries on from there.
+// A conversation cut short is read ahead the same way, at once, in the background (readAheadFor).
+const AHEAD = [{ role: 'user', note: true, text: '(Not a question: no reply needed.)' }, { role: 'assistant', text: 'Okay.', calls: [] }];
+// The same short answer after each note for one question only (hint: dropped when the conversation is cut, trimmed).
+const OKAY = { ...AHEAD[1], hint: true };
 let turnsRunning = 0, warming = false, warmedFor = '';
 function homeChat(saved = store.config) {
   if (saved.provider === 'ollama') return saved;
@@ -522,17 +531,131 @@ async function warmHome() {
     const system = systemPrompt(config, true, true), key = `${base} ${provider.model} ${system.length}`;
     const loaded = await fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(3000) }).then((r) => r.json())
       .then((ps) => (ps.models || []).some((m) => m.name === provider.model || m.model === provider.model), () => null);
-    if (loaded === null || (loaded && warmedFor === key)) return;
-    // The reply itself is not wanted: the request stops at its first word, once the prompt has been read.
-    const stop = new AbortController(), began = performance.now();
-    await complete(provider, [{ role: 'user', text: 'Hello.' }], system, toolsFor(config, true), () => stop.abort(), stop.signal).catch(() => {});
+    if (loaded === null) return;
+    if (loaded && warmedFor === key) return;
+    // Loaded, and a conversation going on: its turns have read the instructions already, and reading the start of a
+    // new conversation now would send the model back there, so the next question read the whole conversation again
+    // (3,000 tokens and more) while its own read-ahead ran. That happened when the first warm-up met a turn (Dec 10 2026).
+    if (loaded && [...sessions.values()].some((session) => session.history?.length || session.preread)) { warmedFor = key; return; }
+    // Loaded with another conversation (this brain has just started): let go of it first (letGoHome).
+    if (loaded && homeHolds !== null && homeHolds !== WARM) await letGoHome(config);
+    const began = performance.now();
+    await readAhead(provider, AHEAD.slice(0, 1), system, toolsFor(config, true), AbortSignal.timeout(120_000)).catch(() => {});
     if (!turnsRunning) warmedFor = key;
+    if (!homeHolds) homeHolds = WARM;
     console.log(`Home model ready: instructions read in ${((performance.now() - began) / 1000).toFixed(1)} s`);
   } finally { warming = false; }
 }
 
+/** The notes before each question to the home model: the date, the usual hints, then the time with what is going on
+ * (music, timers), all read ahead (readNoteAhead); a screen hint comes after them, right before the question. */
+const spokenDate = (date = new Date()) => { try { return new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(date); } catch { return date.toDateString(); } };
+const spokenClock = (date = new Date()) => { try { return new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(date); } catch { return date.toTimeString().slice(0, 5); } };
+const dateNote = (date = new Date()) => ({ role: 'user', note: true, hint: true, text: `(Local date: ${spokenDate(date)}. Not a question: no reply needed.)` });
+const timeNote = (date, now) => ({ role: 'user', note: true, hint: true, text: `(Local time: ${spokenClock(date)}.${now ? ` ${now}` : ''} Not a question: no reply needed.)` });
+// The hints a question to the home model gets (turn: hints), each in a note of its own, most often given first, so
+// they can be read ahead (readNoteAhead). A question with other hints carries on from the last one it shares.
+// The answer itself first, in a few words, as people say it ("About 384,400 kilometres."), which is also the first thing
+// the voice can say.
+const SHORT = 'Answer the next question in one or two short sentences, the answer itself first, in a few words.';
+const NO_SEARCH = 'The next question needs no web search: answer it from your own knowledge.';
+const SEARCH_NOW = 'The next question needs current information: use web_search for it, then answer from the results.';
+const hintOf = (hint) => ({ role: 'user', note: true, hint: true, text: `(${hint.trim()})` });
+const USUAL_HINTS = [hintOf(SHORT), hintOf(NO_SEARCH)];
+
+/** Right after each answer or quick request (remember), while it is said, the home model reads the notes that come
+ * before the next question (the date, the usual hints, then the time with what is going on), stopping where its short
+ * answer starts; the question carries on from there and reads only itself: about 15 tokens instead of about 100, each
+ * about 11 ms on the home server's CPU (Dec 10 2026). As each minute starts only the time note is read again, about 25
+ * tokens, carrying on from the hints (keepNotesRead). Longer reads come right after an answer or after five quiet minutes,
+ * when nobody is likely to be talking: alongside Whisper, it took 1.46 s instead of 0.82 s, and the reading twice as
+ * long (Dec 10 2026). */
+async function readNoteAhead(session, config, fresh = false) {
+  if (!session.history.length) session.history = [...AHEAD];
+  const base = session.history, notes = [dateNote(), ...USUAL_HINTS, timeNote(new Date(), situation())];
+  // Only from the first note that changed: a request reads on only from where one stopped, one note more each time, so
+  // a question with other hints than the usual ones carries on from the last note it shares.
+  const before = session.preread?.base === base ? session.preread.notes : [], from = notes.findIndex((note, i) => note.text !== before[i]?.text);
+  if (from < 0) return;
+  const provider = getProvider(config), system = systemPrompt(config, true, true), tools = toolsFor(config, true), previous = session.preread?.done;
+  const read = (history) => readAhead(provider, history, system, tools, AbortSignal.timeout(120_000));
+  const done = (async () => {
+    await previous; // one request at a time
+    if (fresh) await letGoHome(config); // a conversation cut: from the start (letGoHome)
+    await homeFor(session, config, system, tools);
+    const counts = [], began = performance.now();
+    for (let upTo = from + 1; upTo <= notes.length; upTo++) counts.push(tokensRead(await read([...base, ...notes.slice(0, upTo).flatMap((item, i) => i ? [OKAY, item] : [item])])));
+    console.log(`Home model: read ahead ${counts.join(' + ')} tokens in ${((performance.now() - began) / 1000).toFixed(1)} s`);
+  })().catch((error) => console.log(`Home model: reading ahead failed: ${message(error)}`));
+  session.preread = { base, notes, done };
+}
+
+/** How many tokens a read-ahead had to read: the prompt less what the model remembered, when Ollama says so. */
+const tokensRead = (result) => Number.isFinite(result?.kept) ? result.read - result.kept : result?.read;
+
+/** history, cut when it has grown past limit (trimmed); a home conversation then starts again where the warm-up stopped
+ * (AHEAD), as a new one does, and is read from there (letGoHome). */
+function cut(history, limit) {
+  const home = history[0]?.text === AHEAD[0].text, kept = trimmed(history, limit ?? (home ? HOME_CHARS : undefined));
+  return kept !== history && home ? [...AHEAD, ...kept] : kept;
+}
+
+/** Lets the home model go (Ollama unloads it) with all it remembered, before it is sent back to the start of a
+ * conversation: a cut one, or one of this brain's when it starts. Sent back without that, it kept the old
+ * conversation's saved states in memory beside the new one's, and the home server's model was killed for want of
+ * memory 1 to 8 requests later ("unexpected EOF": a failed answer, then about 60 s to load it again and read all),
+ * 6 times out of 6, the request before each taking up to four times as long (Dec 10 2026). Loading it again takes
+ * about 40 s, so a conversation is cut when nobody is talking to it (keepNotesRead) where it can be. */
+async function letGoHome(config) {
+  const provider = config && getProvider(config, 'ollama');
+  if (!provider?.url || !provider.model) return;
+  await letGo(provider, AbortSignal.timeout(30_000)).catch(() => {});
+  warmedFor = ''; homeHolds = null;
+  console.log('Home model: let go, to read a conversation from its start');
+}
+
+// What the home model read last from this brain: { session, start } (start: its instructions and tools), WARM after
+// the warm-up (the start of every home conversation), null when it holds nothing (let go), undefined when not known
+// (this brain has just started, and the model may hold another brain's conversation).
+const WARM = { session: null, start: '' };
+let homeHolds;
+/** Before the home model reads a conversation of this brain: it is let go first (letGoHome) unless that carries on
+ * from what it read last: the same conversation with the same instructions, the warm-up's start, or nothing. */
+async function homeFor(session, config, system, tools) {
+  const start = `${system}\n${tools.map((tool) => tool.name).join(' ')}`;
+  const goesOn = homeHolds === null || homeHolds === WARM ? true : homeHolds?.session === session && homeHolds.start === start;
+  if (!goesOn) await letGoHome(config);
+  homeHolds = { session, start };
+}
+
+/** Keeps the conversation (cut when long), and has the notes for the next question read ahead while this answer is
+ * said, which also reads a conversation that was cut again, from the start. */
+function remember(session, history) {
+  const kept = cut(history), fresh = kept !== history && kept[0] === AHEAD[0];
+  session.history = kept;
+  session.answeredAt = Date.now();
+  if (session.homeConfig) void readNoteAhead(session, session.homeConfig, fresh).catch(() => {});
+  else if (fresh) void letGoHome(homeChat()).catch(() => {});
+}
+
+/** As each minute starts, the time note is read again for the home conversation the model holds, when it was answered
+ * in the last half hour and nobody is being answered now. A home conversation nobody has talked to for five minutes is
+ * cut instead, once past QUIET_CHARS, and the one the model holds read again from the start (about 50 s with letting
+ * the model go), rather than right after an answer, when the next question may come before that is done. Another
+ * conversation is not read: the model would let go of the one it holds (homeFor). */
+const QUIET_MS = 5 * 60_000, KEEP_READING_MS = 30 * 60_000;
+function keepNotesRead() {
+  for (const session of sessions.values()) {
+    if (!session.homeConfig || session.turn) continue;
+    const held = homeHolds?.session === session, quiet = Date.now() - (session.answeredAt || 0);
+    const kept = quiet >= QUIET_MS ? cut(session.history, QUIET_CHARS) : session.history;
+    if (kept !== session.history) { session.history = kept; if (held) void readNoteAhead(session, session.homeConfig, true).catch(() => {}); }
+    else if (held && quiet < KEEP_READING_MS) void readNoteAhead(session, session.homeConfig).catch(() => {});
+  }
+}
+
 function clean(session) {
-  session.turn?.abort(); session.realtime?.close(); session.wake?.close();
+  session.turn?.abort(); session.realtime?.close(); session.wake?.close(); session.early?.stop.abort();
   session.camera?.abort();
 }
 
@@ -565,7 +688,6 @@ function micRequest(session, on, signal) {
 }
 
 const CUE_INTENSITY = .7;
-const CUE_PATTERN = /\[\[[^\]]{0,48}\]\]/g;
 
 // Plain words for the screen when the voice service refuses; the full error stays in the log.
 function voiceTrouble(error) {
@@ -577,30 +699,33 @@ function voiceTrouble(error) {
   return { title: 'Voice failed', hint: 'Details are in Activity', message: `The voice failed: ${text.slice(0, 140)}` };
 }
 
-// Whether at in text is inside a [[cue]], or one still being written: a sentence never ends there ([[picture: x]]
-// was cut at its colon, and "[[picture:" was spoken).
-const inCue = (text, at) => text.lastIndexOf('[[', at) > text.lastIndexOf(']]', at);
 
-function sentenceQueue(deliver) {
-  let pending = '';
-  return {
-    append(text) {
-      pending += text;
-      while (pending.length) {
-        let boundary = -1;
-        for (const match of pending.matchAll(/[.!?…](?:\s|$)|[;:]\s/g)) if (!inCue(pending, match.index)) { boundary = match.index + 1; break; }
-        if (boundary < 0 && pending.length >= 145) {
-          boundary = pending.lastIndexOf(' ', 125);
-          if (boundary >= 0 && inCue(pending, boundary)) boundary = pending.lastIndexOf('[[', boundary);
-          if (boundary <= 0) boundary = -1;
-        }
-        if (boundary < 0) break;
-        const sentence = pending.slice(0, boundary).trim(); pending = pending.slice(boundary).trimStart();
-        if (sentence) deliver(sentence);
-      }
-    },
-    finish() { if (pending.trim()) deliver(pending.trim()); pending = ''; },
-  };
+/** The settings a turn runs with: the second wake word's assistant, a Gemini voice for a page with none of its own,
+ * and, with a home server set, the parts the cloud cannot serve right now (no internet, an outage, no quota). */
+async function turnConfig(input) {
+  let saved = store.config;
+  if (['local', 'cloud'].includes(input.assistant) && saved.homeServer?.url) saved = { ...saved, homeServer: { ...saved.homeServer, use: input.assistant } };
+  const asked = input.voice === 'gemini' && saved.tts.service === 'browser' && saved.providers.gemini.key
+    ? { ...saved, tts: { ...saved.tts, service: 'gemini', model: '', voice: '', key: '' } } : saved;
+  const atHome = await homeParts(asked);
+  return { saved, atHome, config: atHome ? withHome(asked, atHome) : asked };
+}
+
+// Listening ends after 1.3 s of quiet on the Spot, and the home server's Whisper then took about 0.7 s to write the
+// question down, however short (it always works through 30 s of sound; measured Dec 10 2026). So after 0.3 s of quiet
+// the page sends what it has (POST /api/hear): when nothing more is said, the turn uses that transcript and does not
+// wait for it, and the page ends a request that sounds finished as soon as it is back (public/endpoint.mjs). Only with
+// Whisper on the network: a metered cloud service is not asked for words that may still change.
+async function hearEarly(session, input) {
+  const { config } = await turnConfig(input);
+  if (config.stt.service !== 'whisper_lan') return { skip: true };
+  session.early?.stop.abort();
+  const stop = new AbortController(), id = string(input.id, 60);
+  const early = { id, stt: JSON.stringify(config.stt), stop, words: transcribe(config, input.audio, stop.signal) };
+  early.words.catch(() => {});
+  session.early = early;
+  try { return { text: string(await early.words, 4000) }; }
+  catch (error) { if (session.early === early) session.early = null; return { error: message(error) }; }
 }
 
 async function turn(session, input) {
@@ -687,12 +812,8 @@ async function turn(session, input) {
       emit('done', { followUp: false });
     } catch (error) { emit('error', { message: `Home Assistant Assist · ${message(error)}` }); }
   }
-  if (['local', 'cloud'].includes(input.assistant) && saved.homeServer?.url) saved = { ...saved, homeServer: { ...saved.homeServer, use: input.assistant } };
-  const asked = input.voice === 'gemini' && saved.tts.service === 'browser' && saved.providers.gemini.key
-    ? { ...saved, tts: { ...saved.tts, service: 'gemini', model: '', voice: '', key: '' } } : saved;
-  // With a home server set, parts the cloud cannot serve right now (no internet, an outage, no quota) go to it.
-  const atHome = await homeParts(asked);
-  let config = atHome ? withHome(asked, atHome) : asked;
+  let config, atHome;
+  ({ saved, config, atHome } = await turnConfig(input));
   if (atHome && Object.values(atHome).some(Boolean)) emit('log', { text: `Home server · ${Object.keys(atHome).filter((part) => atHome[part]).join(', ')}` });
   let voice = config;
   let voiceFailed = false, batch = [], wordsSaid = false, screenCued = false, pictured = false, listWanted = false, listed = false, numberWanted = false, numbered = false;
@@ -745,7 +866,9 @@ async function turn(session, input) {
     }
     if (sentence.includes('[[number]]')) numbered = true;
     if (!batched() || !spokeFirst) { spokeFirst = true; say(sentence); } else batch.push(sentence);
-  });
+  // The first clause goes on its own (CLAUSE_WORDS), but not to a voice that says the rest of a stretch at once
+  // (batched: it would leave a gap), and not when a list was asked for: its sentence stays whole to be shown.
+  }, () => !spokeFirst && voiced && !batched() && !listWanted);
   const speakNow = () => {
     cues.finish(); pipeline.finish();
     if (batch.length) { say(batch.join(' ')); batch = []; }
@@ -828,7 +951,7 @@ async function turn(session, input) {
       delta(quick.reply);
       metric('Routine');
       const note = quickNote(text, {}, quick.reply);
-      if (note) session.history = trimmed([...session.history, note]);
+      if (note) remember(session, [...session.history, note]);
       return;
     }
     if (quick.music === 'play') {
@@ -945,7 +1068,7 @@ async function turn(session, input) {
     // Every quick request goes into the conversation as a note (lib/conversation.mjs), so the model knows what was
     // asked and answered. Without any note it went on to list a cancelled timer.
     const note = quickNote(text, quick, quick.reply);
-    if (note) session.history = trimmed([...session.history, note]);
+    if (note) remember(session, [...session.history, note]);
   };
 
   // Home Assistant's own Assist (lib/home-assistant.mjs) for what sounds like the home; a camera goes on the screen.
@@ -982,7 +1105,10 @@ async function turn(session, input) {
     let words = Promise.resolve(text), recording = null;
     if (input.audio) {
       emit('state', { state: 'listening' });
-      words = transcribe(config, input.audio, signal).then((heard) => { metric('Transcription'); return string(heard, 4000); },
+      // Written down already while the page waited out the quiet (hearEarly), when nothing was said after that.
+      const early = input.early && session.early?.id === input.early && session.early.stt === JSON.stringify(config.stt) ? session.early : null;
+      if (early) session.early = null;
+      words = (early ? early.words : transcribe(config, input.audio, signal)).then((heard) => { metric('Transcription'); return string(heard, 4000); },
         (error) => { error.part = direct ? 'heard' : 'stt'; throw error; });
       if (direct) { recording = recordingWav(input.audio); held = []; words.catch(() => {}); }
       else text = await words;
@@ -1063,25 +1189,34 @@ async function turn(session, input) {
       // so a clear ask for something current gets the opposite hint.
       const showFirst = local && voiced ? pictureAsked(text) : '';
       listWanted = local && voiced && screenAsk(text) === 'list'; numberWanted = local && voiced && screenAsk(text) === 'number';
-      const searchHint = (!local ? '' : !mayNeedSearch(text) ? ' The next question needs no web search: answer it from your own knowledge.'
-        : mustSearch(text) ? ' The next question needs current information: use web_search for it, then answer from the results.' : '')
-        + (local && !wantsLong(text) ? ' Answer it in one or two short sentences.' : '')
-        // A clear ask for a list, picture, number or steps: what to show (public/screen.mjs). Asked to show something,
-        // the brain shows it itself, and the model only says what it is.
-        + (local && voiced ? (showFirst ? ` A picture of ${showFirst} is on the screen now. Describe it in one sentence, in words; no tool is needed.` : screenHint(text)) : '');
-      // What is going on right now (music, timers) rides with the clock, after the conversation, so it never makes
-      // the home model read the conversation again.
+      const notesOf = (...hints) => hints.filter(Boolean).flatMap((hint) => [hintOf(hint), OKAY]);
+      const hints = !local ? [] : notesOf(!wantsLong(text) && SHORT, !mayNeedSearch(text) ? NO_SEARCH : mustSearch(text) ? SEARCH_NOW : '');
+      // A clear ask for a list, picture, number or steps: what to show (public/screen.mjs). Asked to show something,
+      // the brain shows it itself, and the model only says what it is. After the time note, read ahead with the usual
+      // hints (readNoteAhead), so a question with one reads only it and itself.
+      const shown = !local || !voiced ? [] : notesOf(showFirst ? `A picture of ${showFirst} is on the screen now. Describe it in one sentence, in words; no tool is needed.` : screenHint(text));
+      // After the conversation come the date and the hints, then the time with what is going on right now (music,
+      // timers), so none of them makes the home model read the conversation again. Each note gets a short answer
+      // (AHEAD's): the date, the usual hints and the time are read ahead after the last answer (readNoteAhead), and a
+      // request reads on only from where one stopped. A new conversation starts where the warm-up stopped (AHEAD).
       const now = situation();
-      const timeNote = local ? { role: 'user', note: true, text: `(${clock}${now ? ` ${now}` : ''} Not a question: no reply needed.${searchHint})` } : null;
-      const history = [...session.history, ...(timeNote ? [timeNote] : []), question];
+      // The notes for the next question are read ahead with this one's settings, with a voice only: a typed
+      // conversation has other instructions.
+      session.homeConfig = local && voiced ? config : null;
+      // Any reading ahead still going is waited for: sent alongside it, the question would only share the CPU with it.
+      if (local && session.preread) await Promise.race([session.preread.done, new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }))]);
+      session.preread = null;
+      if (local && !session.history.length) session.history = [...AHEAD];
+      const history = [...session.history, ...(local ? [dateNote(), OKAY, ...hints, timeNote(new Date(), now), OKAY, ...shown] : []), question];
       if (showFirst) delta(`[[picture: ${showFirst}]]`); // shown with the first words said
       const system = systemPrompt(config, local, voiced, clock, now);
+      if (local && !signal.aborted) await homeFor(session, config, system, toolsFor(config, local));
       for (let step = 0; step < 5 && !signal.aborted; step++) {
         const result = await complete(provider, history, system, toolsFor(config, local), delta, thinking.signal)
           .catch((error) => { if (quick) return null; error.part ??= 'chat'; throw error; });
         // How long the home model took to read its prompt: under a second when it remembered the conversation
         // (measured Dec 6 2026: 2,755–3,064 tokens in 0.8–1.0 s), about 20 s when it had to read it all again.
-        if (result?.usage) emit('log', { text: `Model · prompt of ${result.usage.read} tokens read in ${(result.usage.readMs / 1000).toFixed(1)} s` });
+        if (result?.usage) emit('log', { text: `Model · prompt of ${result.usage.read} tokens${Number.isFinite(result.usage.kept) ? ` (${result.usage.kept} remembered)` : ''} read in ${(result.usage.readMs / 1000).toFixed(1)} s` });
         // Nothing is said or done until the words are known.
         if (hearing && !(await hearing)) break;
         if (quick) break;
@@ -1119,7 +1254,7 @@ async function turn(session, input) {
       if (quick) await answerQuick();
       // History keeps the words, not the recording.
       else if (direct) history[history.indexOf(question)] = { role: 'user', text };
-      if (!quick && !signal.aborted) session.history = trimmed(history);
+      if (!quick && !signal.aborted) remember(session, history);
     }
     speakNow();
     // Something shown with no words at all (the home model once answered "show me a red panda" with the picture cue
@@ -1249,14 +1384,15 @@ async function api(request, response, url) {
     if (previous) previous.response.end();
     response.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
     const before = previous || resting.get(id);
-    const session = { response, history: before?.history || [], historyKey: before?.historyKey, local: loopback(request.socket.remoteAddress) };
+    const session = { response, history: before?.history || [], historyKey: before?.historyKey, homeConfig: before?.homeConfig, answeredAt: before?.answeredAt,
+      preread: before?.preread, local: loopback(request.socket.remoteAddress) };
     resting.delete(id);
     sessions.set(id, session); send(session, 'connected');
     response.on('close', () => {
       clean(session);
       if (sessions.get(id) !== session) return;
       sessions.delete(id);
-      resting.set(id, { history: session.history, historyKey: session.historyKey });
+      resting.set(id, { history: session.history, historyKey: session.historyKey, homeConfig: session.homeConfig, answeredAt: session.answeredAt, preread: session.preread });
       if (resting.size > 12) resting.delete(resting.keys().next().value);
     });
     return;
@@ -1518,6 +1654,7 @@ async function api(request, response, url) {
   }
   const session = sessionFrom(url);
   const emit = (type, data) => send(session, type, data);
+  if (action === 'POST /api/hear') return json(response, 200, await hearEarly(session, input));
   if (action === 'POST /api/turn') { turnsRunning++; void turn(session, input).finally(() => { turnsRunning--; }); return json(response, 202, {}); }
   if (action === 'POST /api/interrupt') {
     session.turn?.abort(); session.realtime?.interrupt(Number(input.playedMs) || 0); session.camera?.abort();
@@ -1611,7 +1748,9 @@ const timers = setInterval(() => {
   }
 }, 500);
 const keepAlive = setInterval(() => { for (const s of sessions.values()) send(s, 'heartbeat'); }, 17000);
-const warmer = setInterval(() => { void warmHome().catch(() => {}); }, 60_000);
+// Just after each minute starts, when the time in the notes read ahead changes (keepNotesRead).
+const nextMinute = () => 60_000 - (Date.now() % 60_000) + 1000;
+let warmer = setTimeout(function tick() { keepNotesRead(); void warmHome().catch(() => {}); warmer = setTimeout(tick, nextMinute()); }, nextMinute());
 server.listen(port, bindHost, () => {
   void internet.start();
   setTimeout(() => { void warmHome().catch(() => {}); }, 3000);
@@ -1623,7 +1762,7 @@ server.listen(port, bindHost, () => {
 });
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use. Stop the old simulator or set JAXELS_PORT.` : error.message); process.exit(1); });
 for (const event of ['SIGINT', 'SIGTERM']) process.on(event, () => {
-  clearInterval(timers); clearInterval(keepAlive); clearInterval(warmer);
+  clearInterval(timers); clearInterval(keepAlive); clearTimeout(warmer);
   spotify.stop(); dlna.stop(); airplay.stop(); haMqtt.stop(); sip.stop(); dashboards.stop(); snapcast.stop();
   for (const session of sessions.values()) { clean(session); session.response.end(); }
   server.close(() => { store.close(); process.exit(0); });
