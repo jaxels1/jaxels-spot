@@ -1,0 +1,7 @@
+# Keeps the Spot's Bluetooth chip awake (UART sleep mode off): made by tools/make_bluetooth_patch.py, applied by update-binary.
+# libbt-vendor.so of LineageOS 18.1 rook, 17680 bytes. Each "at" line: offset, original bytes, new bytes.
+path VENDOR:lib/libbt-vendor.so
+size 17680
+from c1bb40370ca8a7251ca9618958a641dacad2358499a0a70cc2477076a74ab0e5
+to 880bc48e08a8c62c4aaea74568c1355f0ac118e87be3d8d2cc26002e2d02672c
+at 14552 \001 \000

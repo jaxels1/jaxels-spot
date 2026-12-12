@@ -5,8 +5,9 @@
 #   - its permission whitelist, default grants and power-save exemption
 #   - the jaxels boot animation
 #   - the mute button remap: tap = mic mute, hold 3 s = jaxels' power menu (Android's power key behaviour is removed)
-#   - Bluetooth LE scanning: a 36-byte patch to LineageOS' Bluetooth app (installer/bluetooth.patch, made by
-#     tools/make_bluetooth_patch.py) and the bluetooth_le feature, only on the exact Bluetooth.apk the patch was made for
+#   - Bluetooth LE scanning: small patches to LineageOS' Bluetooth vendor library and Bluetooth app
+#     (installer/bluetooth*.patch, made by tools/make_bluetooth_patch.py) and the bluetooth_le feature, only on the exact
+#     files the patches were made for
 # Everything it replaces is backed up to /system/etc/jaxels-backup; the jaxels uninstall zip puts it all back.
 # The uninstall zip is this same script with MODE=uninstall.
 
@@ -95,31 +96,52 @@ put() {
 }
 
 # --- Bluetooth LE scanning ---
-# The Spot's chip claims it can filter Bluetooth LE scans itself but never answers the filter command, so every scan
-# crashed Android's Bluetooth. The patch makes the Bluetooth app report zero hardware filters: scans then skip that
-# command. It is applied in place and checked by SHA-256 before and after; anything unexpected leaves the app untouched.
-BTAPK="$SYS/app/Bluetooth/Bluetooth.apk"
-BTPATCH="$BACKUP/bluetooth.patch"
+# LineageOS' vendor library puts the Spot's Broadcom chip in UART sleep mode, but nothing on the Spot can wake it through
+# its BT_WAKE pin, so the first command after a quiet spell is lost and Android's Bluetooth restarts: every Bluetooth LE
+# scan did that. bluetooth-vendor.patch turns that sleep mode off; bluetooth.patch has scans skip the chip's own filters.
+# Each is applied in place and checked by SHA-256 before and after; anything unexpected leaves the files as they were.
+BTPATCHES="bluetooth.patch bluetooth-vendor.patch"
 BTXML="SYS:etc/permissions/android.hardware.bluetooth_le.xml"
-bt_sum() { sha256sum "$BTAPK" 2>/dev/null | cut -d' ' -f1; }
-bt_field() { sed -n "s/^$1 //p" "$BTPATCH"; }
-# Writes the new bytes (column 4) or the original ones (column 3) of every "at" line, from a copy kept in /tmp.
+bt_field() { sed -n "s/^$2 //p" "$1"; }
+bt_target() { btk=$(bt_field "$1" path); resolve "${btk:-SYS:app/Bluetooth/Bluetooth.apk}"; }
+bt_sum() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# Prints from, to, other or missing: whether the patch's file is the original, already patched, or neither.
+bt_state() {
+  btt=$(bt_target "$1")
+  { [ -n "$btt" ] && [ -f "$btt" ]; } || { echo missing; return; }
+  [ "$(wc -c < "$btt")" = "$(bt_field "$1" size)" ] || { echo other; return; }
+  bts=$(bt_sum "$btt")
+  if [ "$bts" = "$(bt_field "$1" from)" ]; then echo from
+  elif [ "$bts" = "$(bt_field "$1" to)" ]; then echo to
+  else echo other; fi
+}
+# Writes the new bytes (column 4) or the original ones (column 3) of every "at" line, from a copy kept in /tmp, and
+# puts the copy back unless the result has the expected SHA-256 (to for new, from for old).
 bt_write() {
-  cp -p "$BTAPK" "$TMP/Bluetooth.apk" || return 1
-  sed -n 's/^at //p' "$BTPATCH" | while read -r off old new; do
-    if [ "$1" = new ]; then bytes="$new"; else bytes="$old"; fi
-    printf "$bytes" | dd of="$BTAPK" bs=1 seek="$off" conv=notrunc 2>/dev/null || exit 1
+  btt=$(bt_target "$1"); mkdir -p "$TMP"
+  cp -p "$btt" "$TMP/bt-copy" || return 1
+  sed -n 's/^at //p' "$1" | while read -r off old new; do
+    if [ "$2" = new ]; then bytes="$new"; else bytes="$old"; fi
+    # dd writes to stdout opened read-write: TWRP's busybox dd has no conv=notrunc, and of= without it truncates.
+    printf "$bytes" | dd bs=1 seek="$off" 1<>"$btt" 2>/dev/null || exit 1
   done
-  if [ "$(bt_sum)" = "$2" ]; then rm -f "$TMP/Bluetooth.apk"; return 0; fi
-  cat "$TMP/Bluetooth.apk" > "$BTAPK"; rm -f "$TMP/Bluetooth.apk"; return 1
+  if [ "$2" = new ]; then btw=$(bt_field "$1" to); else btw=$(bt_field "$1" from); fi
+  if [ "$(bt_sum "$btt")" = "$btw" ]; then rm -f "$TMP/bt-copy"; return 0; fi
+  cat "$TMP/bt-copy" > "$btt"; rm -f "$TMP/bt-copy"; return 1
+}
+# Puts every patched file back to its original bytes.
+bt_undo() {
+  for btn in $BTPATCHES; do
+    [ -f "$BACKUP/$btn" ] && [ "$(bt_state "$BACKUP/$btn")" = to ] && { bt_write "$BACKUP/$btn" old || btfail=1; }
+  done
 }
 
 if [ "$MODE" = uninstall ]; then
   [ -d "$BACKUP" ] || abort "jaxels is not installed on this system."
-  if [ -f "$BTPATCH" ] && [ -f "$BTAPK" ] && [ "$(bt_sum)" = "$(bt_field to)" ]; then
-    mkdir -p "$TMP"
-    ui_print "- Putting LineageOS' Bluetooth app back"
-    bt_write old "$(bt_field from)" || ui_print "  (could not restore the Bluetooth app's original bytes; it stays patched)"
+  if ls "$BACKUP"/bluetooth*.patch >/dev/null 2>&1; then
+    ui_print "- Putting LineageOS' Bluetooth files back"
+    btfail=0; bt_undo
+    [ "$btfail" = 0 ] || ui_print "  (could not restore every Bluetooth file's original bytes)"
   fi
   ui_print "- Removing jaxels"
   if [ -f "$BACKUP/remove.list" ]; then
@@ -155,7 +177,7 @@ ui_print "- Unpacking"
 LIBS=$(unzip -l "$ZIPFILE" 2>/dev/null | sed -n 's|.*files/lib/\([^/ ]*\.so\)[[:space:]]*$|\1|p')
 case " $(echo $LIBS) " in *" libjxnode.so "*) ;; *) abort "Could not read the zip's file list. Nothing was changed." ;; esac
 for name in JaxelsSpot.apk privapp-permissions-$PKG.xml default-permissions-$PKG.xml sysconfig-$PKG.xml bootanimation.zip mtk-kpd.kl 50-jaxels.sh \
-            bluetooth.patch android.hardware.bluetooth_le.xml; do
+            bluetooth.patch bluetooth-vendor.patch android.hardware.bluetooth_le.xml; do
   unpack "$name"
 done
 for name in $LIBS; do unpack "lib/$name"; done
@@ -209,23 +231,33 @@ else
   put "$F/mtk-kpd.kl" "SYS:usr/keylayout/mtk-kpd.kl" 0644 u:object_r:system_file:s0
 fi
 
-# --- Bluetooth LE scanning: patch the Bluetooth app, then declare the feature (only if the patch is in) ---
+# --- Bluetooth LE scanning: patch both files, then declare the feature (only if both patches are in) ---
 ui_print "- Letting Bluetooth scan for nearby devices"
-cp "$F/bluetooth.patch" "$BTPATCH"
-if [ ! -f "$BTAPK" ]; then
-  ui_print "  (no Bluetooth app found; skipped)"
-elif ! command -v sha256sum >/dev/null 2>&1; then
-  ui_print "  (this recovery has no sha256sum; skipped)"
-elif [ "$(wc -c < "$BTAPK")" != "$(bt_field size)" ] || { [ "$(bt_sum)" != "$(bt_field from)" ] && [ "$(bt_sum)" != "$(bt_field to)" ]; }; then
-  ui_print "  (this LineageOS build has a different Bluetooth app; skipped)"
-elif [ "$(bt_sum)" = "$(bt_field to)" ] || bt_write new "$(bt_field to)"; then
-  put "$F/android.hardware.bluetooth_le.xml" "$BTXML" 0644 u:object_r:system_file:s0
+for btn in $BTPATCHES; do cp "$F/$btn" "$BACKUP/$btn"; done
+btok=1
+if ! command -v sha256sum >/dev/null 2>&1; then
+  ui_print "  (this recovery has no sha256sum; skipped)"; btok=0
 else
-  ui_print "  (the patch did not check out; the Bluetooth app was left as it was)"
+  for btn in $BTPATCHES; do case "$(bt_state "$BACKUP/$btn")" in from|to) ;; *) btok=0 ;; esac; done
+  if [ "$btok" = 0 ]; then
+    ui_print "  (this LineageOS build has different Bluetooth files; skipped)"
+  else
+    for btn in $BTPATCHES; do
+      [ "$(bt_state "$BACKUP/$btn")" = to ] || bt_write "$BACKUP/$btn" new || { btok=0; break; }
+    done
+    if [ "$btok" = 1 ]; then
+      put "$F/android.hardware.bluetooth_le.xml" "$BTXML" 0644 u:object_r:system_file:s0
+    else
+      btfail=0; bt_undo
+      ui_print "  (a patch did not check out; the Bluetooth files were put back as they were)"
+    fi
+  fi
 fi
+# Without both patches the feature would let scans crash Bluetooth, so it goes if an earlier flash left it.
+[ "$btok" = 1 ] || rm -f "$(resolve "$BTXML")"
 
 # --- survive LineageOS updates (addon.d): keep the files above that live in /system ---
-# Not the Bluetooth feature: an update brings a new, unpatched Bluetooth app, and the feature alone would let scans crash it.
+# Not the Bluetooth feature: an update brings new, unpatched Bluetooth files, and the feature alone would let scans crash them.
 ui_print "- Adding the update survival script"
 {
   sed -n '1,/^list_files() {$/p' "$F/50-jaxels.sh"

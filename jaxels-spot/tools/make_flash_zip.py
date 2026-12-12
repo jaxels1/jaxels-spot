@@ -117,6 +117,7 @@ def main():
         z.writestr(entry('files/mtk-kpd.kl'), lf(INSTALLER / 'mtk-kpd.kl'))
         z.writestr(entry('files/50-jaxels.sh', mode=0o755), lf(INSTALLER / '50-jaxels.sh'))
         z.writestr(entry('files/bluetooth.patch'), lf(INSTALLER / 'bluetooth.patch'))
+        z.writestr(entry('files/bluetooth-vendor.patch'), lf(INSTALLER / 'bluetooth-vendor.patch'))
         z.writestr(entry('files/android.hardware.bluetooth_le.xml'), lf(INSTALLER / 'android.hardware.bluetooth_le.xml'))
 
     uninstall = DIST / 'jaxels-spot-uninstall.zip'

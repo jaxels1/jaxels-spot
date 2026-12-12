@@ -1,5 +1,6 @@
-# Lets the Echo Spot scan for Bluetooth LE devices: made by tools/make_bluetooth_patch.py, applied by update-binary.
+# Has the Spot's Bluetooth scan without the chip's own filters: made by tools/make_bluetooth_patch.py, applied by update-binary.
 # Bluetooth.apk of LineageOS 18.1 rook, 7422185 bytes. Each "at" line: offset, original bytes, new bytes.
+path SYS:app/Bluetooth/Bluetooth.apk
 size 7422185
 from 34aa5982ef9857cdefcc03809c695f76d0abe90f1c3880bca03f9ef83b3e38be
 to 2fffee4373cc1154ab2375538c10c2ac15e1c88d7bc363aee8a6b1adab9d657c
