@@ -928,7 +928,7 @@ export function installCompanion({ state, api, note, log, audio, onExpression, s
     if (state.settings.snapcast.on) setTimeout(() => void showSnapcast(), 2500);
   }, 'snapcast-result');
   form('spotify-form', async () => {
-    await save({ spotify: { on: $('spotify-on').checked, name: value('spotify-name') || 'Jaxels' }, airplay: { on: $('airplay-on').checked } });
+    await save({ spotify: { on: $('spotify-on').checked, name: value('spotify-name') || 'Axel' }, airplay: { on: $('airplay-on').checked } });
     showSpotify();
     const sp = state.settings.spotify, ap = state.settings.airplay?.on !== false, here = state.spotify?.available;
     const where = [sp.on && here !== false ? 'Spotify' : '', ap ? 'AirPlay' : ''].filter(Boolean).join(' and ');

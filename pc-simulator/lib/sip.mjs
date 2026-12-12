@@ -81,7 +81,7 @@ export function sdpAnswerFor(offer) {
  * config(): settings.calls; address(): this device's Wi-Fi address; onEvent(type, data): 'call' (state changes) and
  * 'sound' ({ pcm: base64 16 kHz }); devices(): other jaxels on the Wi-Fi, [{ name, address }].
  */
-export function createSip({ port = 5060, config, address, name = () => 'Jaxels', onEvent = () => {}, devices = async () => [], log = () => {} }) {
+export function createSip({ port = 5060, config, address, name = () => 'Axel', onEvent = () => {}, devices = async () => [], log = () => {} }) {
   const socket = dgram.createSocket({ type: 'udp4', reuseAddr: false });
   let started = false, registration = null, regTimer = 0, cseq = 1, call = null, helpQueue = [];
   const pending = new Map(); // branch -> { resolve, timer } for requests we sent

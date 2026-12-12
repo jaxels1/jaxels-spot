@@ -87,6 +87,15 @@ choose **Check for updates**. A newer version is downloaded,
 checked (checksum, same signing key, no new permissions) and installed silently, then jaxels restarts. No reflashing.
 A release that needs a new system permission says so and needs the new flash zip once.
 
+### Bluetooth proxy (flash zip 0.5.7 or newer, once)
+
+LineageOS 18.1 v0.3 puts the Spot's Bluetooth chip in a sleep mode it can't be woken from in time, so Bluetooth LE
+scans crash Android's Bluetooth. The flash zip of 0.5.7 or newer fixes that with two small patches (one byte in the
+Bluetooth vendor library, a few in LineageOS' Bluetooth app) and turns on Bluetooth LE. Install it in TWRP over your
+existing install; nothing else changes. It patches only the exact files of LineageOS 18.1 v0.3 and checks the result,
+so on any other build it leaves Bluetooth alone. The uninstall zip puts the original files back. A LineageOS update
+replaces them with unpatched ones: flash the zip again after one.
+
 ### Upgrading a Proxmox home server to v0.1.13
 
 The Spot updates itself, but a home server made with `setup-proxmox.sh` from an older release needs two one-time
@@ -112,6 +121,6 @@ Reflashing LineageOS (step 2) also removes jaxels.
 ## Known limits
 
 - With the v2.0.0 unlock, power off is reported to restart instead; unplug the power to turn the Spot off.
-- The camera is not available in LineageOS v0.3, and Bluetooth is unreliable.
+- The camera is not available in LineageOS v0.3. Bluetooth needs the flash zip of 0.5.7 or newer (see Updates).
 - If the speaker is silent, run `setup.ps1` with Rooted debugging on and report the `Ext_Speaker_Amp_Switch` value.
 - Android's own Settings screens (Wi-Fi) are reachable from jaxels' quick settings; Home returns to jaxels.

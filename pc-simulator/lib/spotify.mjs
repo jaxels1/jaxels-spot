@@ -59,7 +59,7 @@ export function createSpotify({ dataDir, config, toPages, log = () => {} }) {
   let track = null, playing = false, position = { ms: 0, at: 0 };
   const covers = new Map(); // '@id' -> cover address, the last 50
 
-  const settings = () => ({ on: config().spotify?.on !== false, name: String(config().spotify?.name || 'Jaxels').slice(0, 40) });
+  const settings = () => ({ on: config().spotify?.on !== false, name: String(config().spotify?.name || 'Axel').slice(0, 40) });
   const proxy = () => config().internet?.use === 'relay' ? String(config().internet.relay || '') : '';
   const signature = () => `${settings().name}|${proxy()}`;
 

@@ -37,9 +37,9 @@ import java.util.List;
  *
  * Only where Android offers Bluetooth LE (the android.hardware.bluetooth_le feature) does the brain offer the proxy to
  * Home Assistant at all (able, in each message). The Spot's LineageOS 18.1 leaves the feature out, and for good reason:
- * asked directly (GattService over Binder, tried Dec 11 2026), every LE scan, with or without filters, makes Android
- * ask the MediaTek chip for hardware filtering (vendor command 0xFD57); the chip never answers and Bluetooth restarts.
- * So on that system the proxy waits for a change to the Spot's system, and nothing is scanned.
+ * its Broadcom vendor library puts the BCM43569A2 in UART sleep mode with no way to wake it, so the first command after
+ * a quiet spell (a scan's, every time) is lost and Bluetooth restarts. The flash zip of 0.5.7 or newer turns that sleep
+ * mode off (installer/bluetooth-vendor.patch) and only then declares the feature; without it nothing is scanned.
  */
 final class BleProxy {
     private static final long ASK_EVERY_MS = 5_000, SEND_EVERY_MS = 500, RESTART_EVERY_MS = 25 * 60_000;

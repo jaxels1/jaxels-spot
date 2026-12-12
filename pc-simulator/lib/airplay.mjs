@@ -87,7 +87,7 @@ export function createAirplay({ dataDir, config, host = '0.0.0.0', port: wanted 
   try { deviceId = Buffer.from(readFileSync(idFile, 'utf8').trim(), 'hex'); if (deviceId.length !== 6) throw new Error('bad'); }
   catch { deviceId = randomBytes(6); deviceId[0] = (deviceId[0] & 0xfe) | 0x02; try { writeFileSync(idFile, deviceId.toString('hex')); } catch { /* kept for this run */ } }
   const hexId = deviceId.toString('hex').toUpperCase();
-  const settings = () => ({ on: config().airplay?.on !== false, name: String(config().spotify?.name || 'Jaxels').slice(0, 40) });
+  const settings = () => ({ on: config().airplay?.on !== false, name: String(config().spotify?.name || 'Axel').slice(0, 40) });
 
   let server = null, port = 0, current = null, listener = null, held = false, count = 0, announcedName = '';
   const art = new Map(); // track id -> { type, body }

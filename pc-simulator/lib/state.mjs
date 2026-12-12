@@ -28,7 +28,7 @@ export const defaults = {
   search: { service: 'auto', key: '', model: 'gemini-3.5-flash-lite' },
   home: { url: '', key: '', transport: 'rest', allowed: [] },
   // Spotify Connect (lib/spotify.mjs): the Spot in the Spotify app, by this name.
-  spotify: { on: true, name: 'Jaxels' },
+  spotify: { on: true, name: 'Axel' },
   // AirPlay (lib/airplay.mjs): the Spot in iPhones' and Macs' speaker lists, by the same name.
   airplay: { on: true },
   // Glance screens (lib/glance.mjs): the town for the weather and rain map (blank: Home Assistant's home location), and

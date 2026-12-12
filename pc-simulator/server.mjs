@@ -198,7 +198,7 @@ process.on('exit', () => spotify.stop());
 // passed to the page's music player as /api/music/audio/^<n>.
 const casts = new Map(); // '^n' -> { uri, art, title, artist }
 let castCount = 0, knownVolume = 50;
-const dlna = createDlna({ dataDir: directory, port, name: () => store.config.spotify?.name || 'Jaxels', log: (text) => toPages('log', { text }),
+const dlna = createDlna({ dataDir: directory, port, name: () => store.config.spotify?.name || 'Axel', log: (text) => toPages('log', { text }),
   ssdp: lan && !process.env.JAXELS_NO_SSDP,
   play(item) {
     const id = `^${++castCount}`;
@@ -247,7 +247,7 @@ async function otherJaxels() {
   return list;
 }
 const sip = createSip({ port: Number(process.env.JAXELS_SIP_PORT) || 5060, config: () => store.config.calls, address: lanAddress,
-  name: () => store.config.spotify?.name || 'Jaxels', devices: otherJaxels, log: (text) => toPages('log', { text }),
+  name: () => store.config.spotify?.name || 'Axel', devices: otherJaxels, log: (text) => toPages('log', { text }),
   onEvent: (type, data) => toPages(type === 'sound' ? 'call-sound' : 'call', data) });
 if ((lan || process.env.JAXELS_SIP_PORT) && process.env.JAXELS_PREFLIGHT !== '1') sip.start().catch((error) => toPages('log', { text: `Calls · ${error.message}` }));
 // Home Assistant dashboards on the screen (lib/dashboard.mjs), passed through on 127.0.0.1 only.
@@ -271,7 +271,7 @@ airplay.apply();
 // Snapcast (lib/snapcast.mjs): the Spot as one more speaker of a Snapcast server. Its decoded chunks go to the page
 // that listens at /api/snapcast/stream, each with the time it should be heard (public/snapcast.mjs plays them then).
 let snapListener = null;
-const snapcast = createSnapcast({ config: () => store.config.snapcast, name: String(store.config.spotify?.name || 'Jaxels').slice(0, 40),
+const snapcast = createSnapcast({ config: () => store.config.snapcast, name: String(store.config.spotify?.name || 'Axel').slice(0, 40),
   id: (airplay.id || '020000000000').toLowerCase().match(/../g).join(':'), version: process.env.JAXELS_VERSION || '0',
   log: (text) => toPages('log', { text }),
   onChunk({ at, rate, channels, samples }) {
@@ -374,7 +374,7 @@ async function announceFromHome({ url, text }) {
 }
 const esphome = createEsphome({ port: esphomePort, host: lan ? '0.0.0.0' : '127.0.0.1', log: (text) => toPages('log', { text }),
   config: () => ({ on: store.config.esphome?.on === true, key: store.config.esphome?.encryption || '', name: espName, mac: espMac, bluetooth: store.config.esphome?.bluetooth !== false && bluetoothHeard.able,
-    friendlyName: store.config.spotify?.name || 'Jaxels', version: process.env.JAXELS_VERSION || '' }),
+    friendlyName: store.config.spotify?.name || 'Axel', version: process.env.JAXELS_VERSION || '' }),
   state: () => ({ volume: mutedFrom ?? knownVolume, muted: mutedFrom !== null, alarmsOn: alarmsOnNow(), nextAlarm: nextAlarmAt(), alarms: alarmScreen(), bedtime: store.config.bedtime?.on === true,
     media: announcing.size ? 'announcing' : nowPlaying?.track ? (nowPlaying.playing ? 'playing' : 'paused') : 'idle' }),
   act(kind, value) {
@@ -417,7 +417,7 @@ function applyEsphome() {
   if (!esphomeMdns) return;
   if (!on) return esphomeMdns.stop();
   esphomeMdns.start({ instance: espName, type: '_esphomelib._tcp', host: espName, port: esphomePort,
-    txt: [`friendly_name=${store.config.spotify?.name || 'Jaxels'}`, `version=2025.12.0`, `mac=${espMac.replace(/:/g, '').toLowerCase()}`, 'platform=ESP32', 'board=echo-spot',
+    txt: [`friendly_name=${store.config.spotify?.name || 'Axel'}`, `version=2025.12.0`, `mac=${espMac.replace(/:/g, '').toLowerCase()}`, 'platform=ESP32', 'board=echo-spot',
       'network=wifi', 'api_encryption=Noise_NNpsk0_25519_ChaChaPoly_SHA256', 'project_name=jaxels.spot', `project_version=${process.env.JAXELS_VERSION || ''}`] });
 }
 applyEsphome();

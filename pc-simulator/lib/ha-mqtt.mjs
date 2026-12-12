@@ -79,7 +79,7 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
       ...(version ? { firmware: JSON.stringify({ installed_version: version, latest_version: now.latest || version }) } : {}),
     };
     // Each waiting alarm: its entities when it is new (or renumbered), then its time and switch; a gone one is removed.
-    const alarms = [...(now.alarms || [])].sort((a, b) => a.id - b.id), name = c.spotify?.name || 'Jaxels';
+    const alarms = [...(now.alarms || [])].sort((a, b) => a.id - b.id), name = c.spotify?.name || 'Axel';
     alarms.forEach((alarm, index) => {
       const title = `${index}:${alarm.label}`;
       if (force || shown.get(alarm.id) !== title) {
@@ -123,7 +123,7 @@ export function createHaMqtt({ id, version = '', config, save, state, act, log =
   return {
     /** (Re)connects after the MQTT settings change (nothing when they are blank); otherwise sends what changed. */
     apply() {
-      const c = config(), m = c.mqtt || {}, name = c.spotify?.name || 'Jaxels';
+      const c = config(), m = c.mqtt || {}, name = c.spotify?.name || 'Axel';
       const next = m.url ? JSON.stringify([m.url, m.username, m.key, name]) : '';
       // The same broker: settings may still have changed (bedtime, night clock), so they show at once, not at the next 15 s.
       if (next === signature) { publishState(); return; }
