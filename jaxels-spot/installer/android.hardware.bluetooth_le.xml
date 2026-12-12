@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Axel: the Spot can scan for Bluetooth LE devices once its Bluetooth app is patched (installer/bluetooth.patch) -->
+<permissions>
+    <feature name="android.hardware.bluetooth_le" />
+</permissions>

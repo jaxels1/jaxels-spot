@@ -5,6 +5,8 @@
 #   - its permission whitelist, default grants and power-save exemption
 #   - the jaxels boot animation
 #   - the mute button remap: tap = mic mute, hold 3 s = jaxels' power menu (Android's power key behaviour is removed)
+#   - Bluetooth LE scanning: a 36-byte patch to LineageOS' Bluetooth app (installer/bluetooth.patch, made by
+#     tools/make_bluetooth_patch.py) and the bluetooth_le feature, only on the exact Bluetooth.apk the patch was made for
 # Everything it replaces is backed up to /system/etc/jaxels-backup; the jaxels uninstall zip puts it all back.
 # The uninstall zip is this same script with MODE=uninstall.
 
@@ -92,8 +94,33 @@ put() {
   chmod "$mode" "$path"; chown 0:0 "$path"
 }
 
+# --- Bluetooth LE scanning ---
+# The Spot's chip claims it can filter Bluetooth LE scans itself but never answers the filter command, so every scan
+# crashed Android's Bluetooth. The patch makes the Bluetooth app report zero hardware filters: scans then skip that
+# command. It is applied in place and checked by SHA-256 before and after; anything unexpected leaves the app untouched.
+BTAPK="$SYS/app/Bluetooth/Bluetooth.apk"
+BTPATCH="$BACKUP/bluetooth.patch"
+BTXML="SYS:etc/permissions/android.hardware.bluetooth_le.xml"
+bt_sum() { sha256sum "$BTAPK" 2>/dev/null | cut -d' ' -f1; }
+bt_field() { sed -n "s/^$1 //p" "$BTPATCH"; }
+# Writes the new bytes (column 4) or the original ones (column 3) of every "at" line, from a copy kept in /tmp.
+bt_write() {
+  cp -p "$BTAPK" "$TMP/Bluetooth.apk" || return 1
+  sed -n 's/^at //p' "$BTPATCH" | while read -r off old new; do
+    if [ "$1" = new ]; then bytes="$new"; else bytes="$old"; fi
+    printf "$bytes" | dd of="$BTAPK" bs=1 seek="$off" conv=notrunc 2>/dev/null || exit 1
+  done
+  if [ "$(bt_sum)" = "$2" ]; then rm -f "$TMP/Bluetooth.apk"; return 0; fi
+  cat "$TMP/Bluetooth.apk" > "$BTAPK"; rm -f "$TMP/Bluetooth.apk"; return 1
+}
+
 if [ "$MODE" = uninstall ]; then
   [ -d "$BACKUP" ] || abort "jaxels is not installed on this system."
+  if [ -f "$BTPATCH" ] && [ -f "$BTAPK" ] && [ "$(bt_sum)" = "$(bt_field to)" ]; then
+    mkdir -p "$TMP"
+    ui_print "- Putting LineageOS' Bluetooth app back"
+    bt_write old "$(bt_field from)" || ui_print "  (could not restore the Bluetooth app's original bytes; it stays patched)"
+  fi
   ui_print "- Removing jaxels"
   if [ -f "$BACKUP/remove.list" ]; then
     while read -r key; do path=$(resolve "$key"); [ -n "$path" ] && rm -rf "$path"; done < "$BACKUP/remove.list"
@@ -127,7 +154,8 @@ rm -rf "$TMP"; F="$TMP/files"; mkdir -p "$F/lib"
 ui_print "- Unpacking"
 LIBS=$(unzip -l "$ZIPFILE" 2>/dev/null | sed -n 's|.*files/lib/\([^/ ]*\.so\)[[:space:]]*$|\1|p')
 case " $(echo $LIBS) " in *" libjxnode.so "*) ;; *) abort "Could not read the zip's file list. Nothing was changed." ;; esac
-for name in JaxelsSpot.apk privapp-permissions-$PKG.xml default-permissions-$PKG.xml sysconfig-$PKG.xml bootanimation.zip mtk-kpd.kl 50-jaxels.sh; do
+for name in JaxelsSpot.apk privapp-permissions-$PKG.xml default-permissions-$PKG.xml sysconfig-$PKG.xml bootanimation.zip mtk-kpd.kl 50-jaxels.sh \
+            bluetooth.patch android.hardware.bluetooth_le.xml; do
   unpack "$name"
 done
 for name in $LIBS; do unpack "lib/$name"; done
@@ -181,7 +209,23 @@ else
   put "$F/mtk-kpd.kl" "SYS:usr/keylayout/mtk-kpd.kl" 0644 u:object_r:system_file:s0
 fi
 
+# --- Bluetooth LE scanning: patch the Bluetooth app, then declare the feature (only if the patch is in) ---
+ui_print "- Letting Bluetooth scan for nearby devices"
+cp "$F/bluetooth.patch" "$BTPATCH"
+if [ ! -f "$BTAPK" ]; then
+  ui_print "  (no Bluetooth app found; skipped)"
+elif ! command -v sha256sum >/dev/null 2>&1; then
+  ui_print "  (this recovery has no sha256sum; skipped)"
+elif [ "$(wc -c < "$BTAPK")" != "$(bt_field size)" ] || { [ "$(bt_sum)" != "$(bt_field from)" ] && [ "$(bt_sum)" != "$(bt_field to)" ]; }; then
+  ui_print "  (this LineageOS build has a different Bluetooth app; skipped)"
+elif [ "$(bt_sum)" = "$(bt_field to)" ] || bt_write new "$(bt_field to)"; then
+  put "$F/android.hardware.bluetooth_le.xml" "$BTXML" 0644 u:object_r:system_file:s0
+else
+  ui_print "  (the patch did not check out; the Bluetooth app was left as it was)"
+fi
+
 # --- survive LineageOS updates (addon.d): keep the files above that live in /system ---
+# Not the Bluetooth feature: an update brings a new, unpatched Bluetooth app, and the feature alone would let scans crash it.
 ui_print "- Adding the update survival script"
 {
   sed -n '1,/^list_files() {$/p' "$F/50-jaxels.sh"
@@ -189,7 +233,7 @@ ui_print "- Adding the update survival script"
   (cd "$SYS" && find priv-app/JaxelsSpot -type f)
   for key in $(cat "$BACKUP/restore.list" "$BACKUP/remove.list" 2>/dev/null); do
     case "$key" in
-      SYS:priv-app/*) ;;
+      SYS:priv-app/*|"$BTXML") ;;
       SYS:*) echo "${key#SYS:}" ;;
       PRODUCT:*) [ "$PRODUCT" = "$SYS/product" ] && echo "product/${key#PRODUCT:}" ;;
     esac
